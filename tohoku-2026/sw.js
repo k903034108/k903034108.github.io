@@ -1,4 +1,4 @@
-const VERSION = "snow-trip-v14-20261130";
+const VERSION = "snow-trip-v15-20261130";
 const SHELL_CACHE = VERSION + "-shell";
 const RUNTIME_CACHE = VERSION + "-runtime";
 const FIREBASE_CACHE = VERSION + "-firebase-modules";
@@ -8,11 +8,10 @@ const SHELL = [
   "./styles.css",
   "./enhancements.css?v=20261130",
   "./app.js",
-  "./app-v2.js?v=20261130-day-route",
-  "./day-route.js?v=1",
+  "./app-v2.js?v=20261130-google-transit",
+  "./day-route.js?v=2",
   "./route-places.js?v=1",
-  "./route-outline.json?v=1",
-  "./day-route.css?v=1",
+  "./day-route.css?v=2",
   "./firebase-config.js",
   "./manifest.webmanifest",
   "./og-snow-trip.png",

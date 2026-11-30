@@ -4,8 +4,6 @@ const maps = "https://www.google.com/maps/";
 const storageKey = "tohoku-route-manual-points-v1";
 const scenes = new WeakMap();
 const manualPoints = new Map();
-let leafletPromise;
-let outlinePromise;
 
 function node(tag, className, text) {
   const value = document.createElement(tag);
@@ -82,7 +80,8 @@ export function routeStops(items) {
     if (previous?.key === key) return;
     stops.push({
       key,label:privateStop ? "私人地點" : label,query:known?.name || label,
-      point,privateStop,transport,approximate:!precise && known && placeKey(label) !== placeKey(known.name) ? known.name : ""
+      point,privateStop,transport,precise:Boolean(precise),
+      approximate:!precise && known && placeKey(label) !== placeKey(known.name) ? known.name : ""
     });
   }
   for (const item of items) {
@@ -129,7 +128,9 @@ function savePoint(key, point) {
 }
 
 function mapQuery(stop) {
-  return stop.point ? stop.point.join(",") : stop.query;
+  if (stop.precise && stop.point) return stop.point.join(",");
+  // The name of a hotel or venue is more useful to Google than an area marker.
+  return stop.approximate && !placeKey(stop.query).startsWith(placeKey(stop.label)) ? stop.label : stop.query;
 }
 
 function searchUrl(stop) {
@@ -138,13 +139,27 @@ function searchUrl(stop) {
   return url;
 }
 
-function directionsUrl(from, to) {
+export function directionsUrl(from, to, travelmode = "transit") {
   const url = new URL("dir/",maps);
-  url.search = new URLSearchParams({
-    api:"1",origin:mapQuery(from),destination:mapQuery(to),
-    travelmode:to.transport === "walking" ? "walking" : "transit"
-  });
+  url.search = new URLSearchParams({ api:"1",origin:mapQuery(from),destination:mapQuery(to),travelmode });
   return url;
+}
+
+export function transitMapUrl(point) {
+  const url = new URL("@",maps);
+  url.search = new URLSearchParams({ api:"1",map_action:"map",center:point.join(","),zoom:"14",layer:"transit" });
+  return url;
+}
+
+const isAirport = (stop) => /機場|空港|航廈|ターミナル|\b(?:TPE|SDJ|NRT|HND)\b/i.test(stop.label+" "+stop.query);
+
+function isFlight(from, to) {
+  if (from.point && to.point) {
+    const low = Math.min(from.point[0],to.point[0]);
+    const high = Math.max(from.point[0],to.point[0]);
+    if (low < 27 && high > 30) return true;
+  }
+  return to.transport === "flight" && isAirport(from) && isAirport(to);
 }
 
 const xml = (value) => String(value).replace(/[<>&"']/g,(char) => ({
@@ -174,107 +189,86 @@ function downloadKml(data, stops) {
   setTimeout(() => URL.revokeObjectURL(url),30000);
 }
 
-function loadLeaflet() {
-  if (!leafletPromise) {
-    const base = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
-    leafletPromise = Promise.all([
-      ["link","leaflet.css","sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="],
-      ["script","leaflet.js","sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="]
-    ].map(([tag,file,hash]) => new Promise((resolve,reject) => {
-      const value = node(tag);
-      value.integrity = hash;
-      value.crossOrigin = "anonymous";
-      if (tag === "link") { value.rel = "stylesheet"; value.href = base+file; }
-      else value.src = base+file;
-      const timer = setTimeout(() => { value.remove(); reject(new Error("Map resource timeout")); },8000);
-      value.onload = () => { clearTimeout(timer); resolve(); };
-      value.onerror = () => { clearTimeout(timer); value.remove(); reject(new Error("Map resource unavailable")); };
-      document.head.append(value);
-    }))).then(() => window.L).catch((error) => {
-      leafletPromise = null;
-      throw error;
-    });
-  }
-  return leafletPromise;
+function makeTransitOverview(scene) {
+  const center = node("select");
+  const field = node("label","","附近鐵路與公車地圖中心");
+  field.append(center);
+  const mapLink = link("開啟 Google 大眾運輸地圖 ↗",maps);
+  mapLink.className = "google-transit-action";
+  const overview = node("div","google-transit-overview");
+  overview.append(field,mapLink);
+  scene.center = center;
+  scene.mapLink = mapLink;
+  center.addEventListener("change",() => updateTransitMap(scene));
+  return overview;
 }
 
-function loadOutline() {
-  if (!outlinePromise) {
-    outlinePromise = fetch("./route-outline.json?v=1").then((response) => {
-      if (!response.ok) throw new Error("Map outline unavailable");
-      return response.json();
-    }).catch(() => { outlinePromise = null; return null; });
-  }
-  return outlinePromise;
+function updateTransitMap(scene) {
+  const point = scene.stops[Number(scene.center.value)]?.point;
+  if (point) scene.mapLink.href = transitMapUrl(point);
 }
 
-function createMap(scene, L, outline) {
-  scene.mapNode.hidden = false;
-  scene.map = L.map(scene.mapNode,{ scrollWheelZoom:false,attributionControl:true });
-  scene.map.attributionControl.setPrefix(false);
-  if (outline) {
-    scene.outline = L.geoJSON(outline,{
-      style:{ color:"#8fa69d",weight:1,fillColor:"#ebead9",fillOpacity:1 },
-      interactive:false,attribution:'<a href="https://www.naturalearthdata.com/">Natural Earth</a>'
-    }).addTo(scene.map);
-  }
-  scene.layers = L.layerGroup().addTo(scene.map);
-  scene.tiles.hidden = false;
-  scene.tiles.addEventListener("click",() => {
-    if (scene.streetLayer) return;
-    // The user requests street imagery separately. No address text is sent to the tile service.
-    scene.streetLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{
-      maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-    }).addTo(scene.map);
-    scene.outline?.remove();
-    scene.tiles.hidden = true;
+function makeTransitLegs(scene) {
+  const list = node("ol","daily-route-stops google-transit-steps");
+  scene.legs = [];
+  scene.stops.forEach((to,index) => {
+    const from = scene.stops[index-1];
+    if (!from || from.privateStop || to.privateStop) return;
+    const flight = isFlight(from,to);
+    const leg = node("li","daily-route-stop");
+    const endpoints = node("div","google-transit-endpoints");
+    const divider = node("span","","→");
+    divider.setAttribute("aria-hidden","true");
+    endpoints.append(node("strong","",from.label),divider,node("strong","",to.label));
+    const body = node("div");
+    body.append(endpoints);
+    if (flight) {
+      body.append(node("p","daily-route-stop-meta","航班"));
+    } else {
+      const actions = node("div","daily-route-actions");
+      const transit = link("Google 大眾運輸 ↗",directionsUrl(from,to));
+      transit.className = "google-transit-action";
+      transit.setAttribute("aria-label","Google 大眾運輸："+from.label+" 到 "+to.label);
+      actions.append(transit);
+      const walking = to.transport === "walking" ? link("步行路線 ↗",directionsUrl(from,to,"walking")) : null;
+      if (walking) actions.append(walking);
+      scene.legs.push({from,to,transit,walking});
+      body.append(actions);
+    }
+    leg.append(node("span","daily-route-number",String(index)),body);
+    list.append(leg);
   });
-}
-
-function drawMap(scene, L, outline) {
-  const pins = scene.stops.filter((stop) => stop.point);
-  if (!pins.length || scene.cancelled) return;
-  if (!scene.map) createMap(scene,L,outline);
-  scene.layers.clearLayers();
-  if (pins.length > 1) L.polyline(pins.map((stop) => stop.point),{
-    color:"#235d9e",weight:4,dashArray:"7 7",opacity:.92,interactive:false
-  }).addTo(scene.layers);
-  const groups = new Map();
-  scene.stops.forEach((stop,index) => {
-    if (!stop.point) return;
-    const key = stop.point.map((value) => value.toFixed(4)).join(",");
-    const group = groups.get(key) || {point:stop.point,labels:[],numbers:[]};
-    group.labels.push((index+1)+". "+stop.label);
-    group.numbers.push(index+1);
-    groups.set(key,group);
-  });
-  for (const group of groups.values()) {
-    const text = group.labels.join(" · ");
-    const icon = L.divIcon({
-      className:"daily-route-pin",html:group.numbers.length > 3 ? group.numbers[0]+"+" : group.numbers.join("·"),
-      iconSize:[28,28],iconAnchor:[14,14]
-    });
-    L.marker(group.point,{ icon,title:text,alt:text }).bindPopup(node("span","",text)).addTo(scene.layers);
-  }
-  scene.map.invalidateSize();
-  scene.map.fitBounds(pins.map((stop) => stop.point),{ padding:[30,30],maxZoom:15,animate:false });
+  return list;
 }
 
 function renderRoute(scene) {
-  const pins = scene.stops.filter((stop) => stop.point).length;
+  const located = [];
+  scene.stops.forEach((stop,index) => { if (stop.point && !stop.privateStop) located.push(index); });
   const unresolved = scene.stops.filter((stop) => !stop.point && !stop.privateStop).length;
-  scene.download.disabled = !pins;
-  scene.status.textContent = "已定位 "+pins+" 個停靠點"+(unresolved ? "，另有 "+unresolved+" 個可補座標。" : "。")+
-    (scene.mapFailed ? " 地圖元件暫時無法載入，仍可查看清單和下載。" : "");
-  scene.rows.forEach((row,index) => {
-    const stop = scene.stops[index];
-    row.focus.hidden = !scene.map || !stop.point;
-    row.meta.textContent = stop.privateStop ? "私人地點未標在地圖" : stop.point
-      ? (stop.approximate ? "概略位置 · "+stop.approximate : stop.transport === "flight" ? "航班" : "")
-      : "未有座標";
+  scene.download.disabled = !located.length;
+  scene.status.textContent = "KML 可匯出 "+located.length+" 個停靠點"+
+    (unresolved ? "，另有 "+unresolved+" 個可補座標。" : "。");
+  const selected = scene.center.value;
+  const options = located.map((index) => {
+    const option = node("option","",scene.stops[index].label);
+    option.value = String(index);
+    return option;
+  });
+  scene.center.replaceChildren(...options);
+  if (located.some((index) => String(index) === selected)) scene.center.value = selected;
+  scene.overview.hidden = !located.length;
+  updateTransitMap(scene);
+  scene.legs.forEach(({from,to,transit,walking}) => {
+    transit.href = directionsUrl(from,to);
+    if (walking) walking.href = directionsUrl(from,to,"walking");
+  });
+  scene.stops.forEach((stop,index) => {
+    const row = scene.rows[index];
+    row.meta.textContent = stop.privateStop ? "私人地點未匯出" : stop.point
+      ? (stop.approximate ? "KML 概略位置 · "+stop.approximate : "")
+      : "KML 尚無座標";
     row.meta.hidden = !row.meta.textContent;
     if (row.search) row.search.href = searchUrl(stop);
-    if (row.directions) row.directions.href = directionsUrl(scene.stops[index-1],stop);
   });
 }
 
@@ -304,7 +298,7 @@ function coordinateForm(scene, stop, redraw) {
     if (!point) { status.textContent = "請填入有效的緯度和經度，或含座標的完整網址。"; return; }
     const stored = savePoint(scene.data.key+"|"+stop.key,point);
     for (const entry of scene.stops) {
-      if (entry.key === stop.key) { entry.point = point; entry.approximate = false; }
+      if (entry.key === stop.key) { entry.point = point; entry.approximate = ""; entry.precise = true; }
     }
     status.textContent = stored ? "已存到這台裝置的地圖。" : "這次已標到地圖，本機儲存暫不可用。";
     redraw();
@@ -314,10 +308,6 @@ function coordinateForm(scene, stop, redraw) {
 }
 
 export function suspendDailyRoute(content) {
-  const scene = scenes.get(content);
-  if (!scene) return;
-  scene.cancelled = true;
-  scene.map?.remove();
   scenes.delete(content);
 }
 
@@ -325,9 +315,9 @@ export function showDailyRoute(content, data) {
   const stops = routeStops(data.items);
   const signature = JSON.stringify([data.key,data.headline,stops]);
   if (scenes.get(content)?.signature === signature) return;
-  suspendDailyRoute(content);
   if (!stops.length) {
-    content.textContent = "這天還沒有可用的地點。在行程的「地點」欄填入站名或景點後，就會出現在這裡。";
+    suspendDailyRoute(content);
+    content.textContent = "這天還沒有可用的地點。在行程的「地點」欄填入站名或景點，就能開啟導航。";
     return;
   }
   const saved = savedPoints();
@@ -336,58 +326,41 @@ export function showDailyRoute(content, data) {
     const point = Array.isArray(stored) && coordinates(stored.join(","));
     if (!stop.privateStop && point) {
       stop.point = point;
-      stop.approximate = false;
+      stop.approximate = "";
+      stop.precise = true;
     }
   }
   const status = node("p","daily-route-status");
   status.setAttribute("role","status");
-  const mapNode = node("div","daily-route-map");
-  mapNode.hidden = true;
-  mapNode.setAttribute("aria-label","當天移動路線地圖");
   const download = button("下載 KML",() => downloadKml(data,stops));
-  const tiles = node("button","","載入街道底圖（OpenStreetMap）");
-  tiles.type = "button";
-  tiles.hidden = true;
-  const toolbar = node("div","daily-route-actions");
-  toolbar.append(download,tiles);
-  const scene = { status,mapNode,download,tiles,data,stops,signature };
+  const scene = { status,download,data,stops,signature };
   scenes.set(content,scene);
-  let mapResources;
-  const redraw = () => {
-    renderRoute(scene);
-    if (!stops.some((stop) => stop.point)) return;
-    mapResources ||= Promise.all([loadLeaflet(),loadOutline()]);
-    mapResources.then(([L,outline]) => {
-      if (scene.cancelled) return;
-      drawMap(scene,L,outline);
-      renderRoute(scene);
-    }).catch(() => { if (!scene.cancelled) { scene.mapFailed = true; renderRoute(scene); } });
-  };
+  scene.overview = makeTransitOverview(scene);
+  const legs = makeTransitLegs(scene);
+  const tools = node("details","daily-route-tools");
+  tools.append(node("summary","","停靠點、補座標與 KML"));
+  const toolbar = node("div","daily-route-actions");
+  toolbar.append(download);
   const list = node("ol","daily-route-stops");
   scene.rows = stops.map((stop,index) => {
     const entry = node("li","daily-route-stop");
     const body = node("div");
     const meta = node("p","daily-route-stop-meta");
     const actions = node("div","daily-route-actions");
-    const previous = stops[index-1];
-    const search = stop.privateStop ? null : link("Google 地圖 ↗",searchUrl(stop));
-    const directions = previous && !previous.privateStop && !stop.privateStop && stop.transport !== "flight"
-      ? link(stop.transport === "walking" ? "從上站步行 ↗" : "從上站搭車 ↗",directionsUrl(previous,stop)) : null;
-    const focus = button("地圖定位",() => {
-      if (!scene.map || !stop.point) return;
-      mapNode.scrollIntoView({ block:"nearest" });
-      scene.map.setView(stop.point,15);
-    });
+    const search = stop.privateStop ? null : link("Google 地圖開啟地點 ↗",searchUrl(stop));
     if (search) actions.append(search);
-    if (directions) actions.append(directions);
-    actions.append(focus);
     body.append(node("strong","",stop.label),meta,actions);
-    if (!stop.privateStop && (!stop.point || stop.approximate)) body.append(coordinateForm(scene,stop,redraw));
+    if (!stop.privateStop && (!stop.point || stop.approximate)) {
+      body.append(coordinateForm(scene,stop,() => renderRoute(scene)));
+    }
     entry.append(node("span","daily-route-number",String(index+1)),body);
     list.append(entry);
-    return { search,directions,focus,meta };
+    return { search,meta };
   });
-  content.replaceChildren(status,
-    node("p","daily-route-description","連線顯示已定位地點的造訪順序。各段導航可查看實際交通。"),mapNode,toolbar,list);
-  redraw();
+  tools.append(status,toolbar,list);
+  const intro = node("p","daily-route-description","打開 Google 地圖查看地鐵、鐵路與公車，或選下方路段查看起訖與轉乘。");
+  const heading = node("h3","google-transit-heading","當天交通路段");
+  const empty = node("p","daily-route-description","這天沒有可連接的大眾運輸路段，可開啟附近地圖或查看停靠點。");
+  content.replaceChildren(intro,scene.overview,heading,legs.children.length ? legs : empty,tools);
+  renderRoute(scene);
 }

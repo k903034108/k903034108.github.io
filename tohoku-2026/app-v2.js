@@ -545,7 +545,7 @@ function updateDayRoute(plans) {
   }
   if (dailyRouteImport) return;
   content.textContent = "正在載入路線地圖…";
-  dailyRouteImport = import("./day-route.js?v=1").then((module) => {
+  dailyRouteImport = import("./day-route.js?v=2").then((module) => {
     dailyRouteModule = module;
     updateDayRoute();
   }).catch(() => {
@@ -2233,7 +2233,7 @@ function bindEvents() {
     if (!routePanel || !routeToggle) return;
     routePanel.hidden = !visible;
     routeToggle.setAttribute("aria-expanded",String(visible));
-    routeToggle.textContent = visible ? "收合移動路線" : "看移動路線";
+    routeToggle.textContent = visible ? "收合 Google 路線" : "Google 地圖・大眾運輸";
     if (visible) {
       updateDayRoute();
       routePanel.scrollIntoView({ block:"nearest" });
