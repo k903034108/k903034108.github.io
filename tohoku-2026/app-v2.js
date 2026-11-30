@@ -1529,18 +1529,20 @@ function firebaseConfigured() {
 function initializeTripFirestore(firestore, app, device = navigator) {
   const isIos = /iPhone|iPad|iPod/i.test(device.userAgent) ||
     (device.platform === "MacIntel" && device.maxTouchPoints > 1);
-  // Work around buffered WebChannel responses on iOS WebKit (firebase-js-sdk#9789).
-  const transport = isIos ? { experimentalForceLongPolling:true,useFetchStreams:false } : {};
+  if (isIos) {
+    // Test both the transport and the cache: persistent cache also stalled the iOS WebKit read.
+    return firestore.initializeFirestore(app,{
+      localCache:firestore.memoryLocalCache(),
+      experimentalForceLongPolling:true,
+      useFetchStreams:false
+    });
+  }
   try {
     return firestore.initializeFirestore(app,{
-      ...transport,
       localCache:firestore.persistentLocalCache({ tabManager:firestore.persistentMultipleTabManager() })
     });
   } catch (error) {
     console.warn("Persistent Firestore cache fallback",errorIdentifier(error));
-    if (isIos) return firestore.initializeFirestore(app,{
-      ...transport,localCache:firestore.memoryLocalCache()
-    });
     return firestore.getFirestore(app);
   }
 }
