@@ -30,7 +30,7 @@ const state = {
   tab:"today", category:"all", query:"", resources:[], itineraryItems:[],
   editingId:null, editingItineraryId:null, selectedDayKey:null, highlightedItemId:null,
   backend:"local", firebase:null, firebaseError:false, user:null, authorized:false,
-  authReady:false, authInProgress:false, itineraryServerReady:false, syncTestInProgress:false,
+  authReady:false, authInProgress:false, itineraryServerReady:false, itineraryReadError:"", syncTestInProgress:false,
   resourceAuthorized:false, itineraryAuthorized:false, migratingItinerary:false,
   resourceReadable:false, itineraryReadable:false, signingOut:false,
   unsubscribeResources:null, unsubscribeItinerary:null, returnToDayAfterEditor:false,
@@ -53,22 +53,35 @@ function clone(value) {
   return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 }
 
-function readArray(key, fallback) {
+const deviceStorage = () => localStorage;
+const tabStorage = () => sessionStorage;
+
+function readArray(key, fallback, storage = deviceStorage) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) || "null");
+    const value = JSON.parse(storage().getItem(key) || "null");
     return Array.isArray(value) ? value : clone(fallback);
   } catch {
     return clone(fallback);
   }
 }
 
-function saveArray(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+function saveArray(key, value, storage = deviceStorage) {
+  storage().setItem(key, JSON.stringify(value));
 }
 
 function loadLocalResources() { return readArray(STORAGE_KEY, seedResources); }
 function saveLocalResources() { saveArray(STORAGE_KEY, state.resources); }
-function loadLocalItineraryItems() { return readArray(ITINERARY_STORAGE_KEY, []); }
+function loadLocalItineraryItems() {
+  const items = new Map();
+  for (const storage of [deviceStorage,tabStorage]) {
+    for (const item of readArray(ITINERARY_STORAGE_KEY,[],storage)) {
+      if (!item?.id) continue;
+      const previous = items.get(item.id);
+      if (!previous || timestampValue(item.updatedAt) >= timestampValue(previous.updatedAt)) items.set(item.id,item);
+    }
+  }
+  return [...items.values()];
+}
 function saveLocalItineraryItems() { saveArray(ITINERARY_STORAGE_KEY, state.itineraryItems); }
 function loadOutbox() { return readArray(RESOURCE_OUTBOX_KEY, []); }
 function saveOutbox(value) { saveArray(RESOURCE_OUTBOX_KEY, value); }
@@ -953,21 +966,51 @@ function revisionEntry(item) {
   };
 }
 
-function localUpsert(item) {
-  const drafts = loadLocalItineraryItems().filter((draft) => draft && draft.id !== item.id);
-  saveArray(ITINERARY_STORAGE_KEY,drafts.concat(item));
+function upsertDisplayedItinerary(item) {
   const index = state.itineraryItems.findIndex((entry) => entry.id === item.id);
   if (index >= 0) state.itineraryItems[index] = item; else state.itineraryItems.push(item);
 }
 
-function removeItineraryDraft(expected) {
+function localUpsert(item) {
+  const storeDraft = (storage) => {
+    const drafts = JSON.parse(storage().getItem(ITINERARY_STORAGE_KEY) || "[]");
+    if (!Array.isArray(drafts)) throw new Error("invalid-draft-storage");
+    saveArray(ITINERARY_STORAGE_KEY,drafts.filter((draft) => draft?.id !== item.id).concat(item),storage);
+  };
+  let scope = "device";
+  try {
+    storeDraft(deviceStorage);
+    removeItineraryDraft(readArray(ITINERARY_STORAGE_KEY,[],tabStorage).find((draft) => draft?.id === item.id),[tabStorage]);
+  } catch (error) {
+    try {
+      storeDraft(tabStorage);
+      scope = "tab";
+    } catch (tabError) {
+      const failure = new Error("draft-storage-unavailable");
+      failure.code = errorIdentifier(tabError);
+      failure.stage = "local-draft";
+      throw failure;
+    }
+  }
+  upsertDisplayedItinerary(item);
+  return scope;
+}
+
+function removeItineraryDraft(expected, stores = [deviceStorage,tabStorage]) {
   if (!expected) return;
-  const drafts = loadLocalItineraryItems();
   const before = JSON.stringify(expected);
-  const remaining = drafts.filter((draft) => JSON.stringify(draft) !== before);
-  if (remaining.length === drafts.length) return;
-  if (remaining.length) saveArray(ITINERARY_STORAGE_KEY,remaining);
-  else localStorage.removeItem(ITINERARY_STORAGE_KEY);
+  for (const storage of stores) {
+    try {
+      const drafts = readArray(ITINERARY_STORAGE_KEY,[],storage);
+      const remaining = drafts.filter((draft) => JSON.stringify(draft) !== before);
+      if (remaining.length === drafts.length) continue;
+      if (remaining.length) saveArray(ITINERARY_STORAGE_KEY,remaining,storage);
+      else storage().removeItem(ITINERARY_STORAGE_KEY);
+    } catch (error) {
+      // Storage cleanup must not turn an acknowledged cloud write into a failed save.
+      console.warn("Itinerary draft cleanup",errorIdentifier(error));
+    }
+  }
 }
 
 async function canReachNetwork() {
@@ -998,6 +1041,11 @@ function clearItinerarySaveStatus() {
   $("#itineraryForm [aria-invalid]")?.removeAttribute("aria-invalid");
 }
 
+function errorIdentifier(error) {
+  return [error?.code,error?.name].find((value) =>
+    typeof value === "string" && /^[a-z][a-z0-9_/-]{0,60}$/i.test(value)) || "unknown";
+}
+
 function itineraryValidationError(field, message) {
   $("#itinerarySaveStatus").textContent = message;
   field.setAttribute("aria-invalid","true");
@@ -1020,7 +1068,7 @@ function writeItinerarySave(firebase, uid, payload, baseRevision) {
     const snapshot = await transaction.get(ref);
     const remote = snapshot.exists() ? Object.assign({ id:snapshot.id },snapshot.data()) : null;
     const remoteRevision = Number((remote && remote.revision) || 0);
-    if (remote && remote.saveId === payload.saveId && remoteRevision > baseRevision) return;
+    if (remote && remote.saveId === payload.saveId && remoteRevision > baseRevision) return remote;
     if (remoteRevision !== baseRevision) {
       const error = new Error("revision-conflict");
       error.code = "revision-conflict";
@@ -1030,9 +1078,10 @@ function writeItinerarySave(firebase, uid, payload, baseRevision) {
     const transactionPayload = Object.assign({},payload);
     delete transactionPayload.baseRevision;
     delete transactionPayload.syncConflict;
-    transaction.set(ref,Object.assign(transactionPayload,{
-      revision:remoteRevision + 1,updatedAt:f.serverTimestamp(),updatedByUid:uid
-    }),{ merge:true });
+    transactionPayload.revision = remoteRevision + 1;
+    transactionPayload.updatedByUid = uid;
+    transaction.set(ref,Object.assign({},transactionPayload,{ updatedAt:f.serverTimestamp() }),{ merge:true });
+    return Object.assign({},remote,transactionPayload);
   });
 }
 
@@ -1082,26 +1131,28 @@ async function submitItineraryItem(event) {
   const dialog = $("#itineraryEditorDialog");
   setItinerarySaving(true);
   $("#itinerarySaveStatus").textContent = "正在儲存行程…";
-  let savedToCloud = false;
+  let confirmedItem;
+  let draftScope;
   try {
     setSyncStatus("saving");
     let cloudWrite;
-    if (firebase && user && state.itineraryAuthorized && navigator.onLine) {
+    if (firebase && canEditTrip() && navigator.onLine) {
       cloudWrite = writeItinerarySave(firebase,user.uid,payload,baseRevision);
       try {
-        await withTimeout(cloudWrite);
-        savedToCloud = true;
+        confirmedItem = await withTimeout(cloudWrite);
       } catch (error) {
         if (!["cloud-timeout","unavailable","deadline-exceeded","aborted"].includes(error.code)) throw error;
       }
     }
-    if (savedToCloud) {
+    if (confirmedItem) {
       removeItineraryDraft(previousDraft);
       state.syncConflictRemotes.delete(id);
+      const displayed = storedItemById(id);
+      if (!displayed || Number(displayed.revision || 0) <= confirmedItem.revision) upsertDisplayedItinerary(confirmedItem);
       setSyncStatus("cloud");
     } else {
       const draft = Object.assign({},payload,{ baseRevision });
-      localUpsert(draft);
+      draftScope = localUpsert(draft);
       // A timed-out transaction may still commit. Its saveId makes any later retry idempotent.
       if (cloudWrite) cloudWrite.then(() => removeItineraryDraft(draft)).catch(() => {});
       setSyncStatus("offline");
@@ -1114,8 +1165,10 @@ async function submitItineraryItem(event) {
     dialog.close();
     renderAll();
     if (state.returnToDayAfterEditor) openDayDialog(input.date,id,{ push:true });
-    showToast(savedToCloud ? (current ? "行程已更新" : "行程已加入") :
-      (firebaseConfigured() ? "已保存在這台裝置，待連線後同步" : "已保存在這台裝置"));
+    const savedMessage = confirmedItem ? "行程已儲存並同步到雲端"
+      : draftScope === "tab" ? "草稿已暫存在此分頁，請保留分頁等候同步"
+      : firebaseConfigured() ? "已保存在這台裝置，待連線後同步" : "已保存在這台裝置";
+    showToast(savedMessage);
   } catch (error) {
     console.error(error);
     setSyncStatus("error");
@@ -1128,8 +1181,10 @@ async function submitItineraryItem(event) {
       $("#itinerarySaveStatus").textContent = "雲端版本已被移除，輸入內容仍保留。";
     } else if (error && error.code === "permission-denied") {
       $("#itinerarySaveStatus").textContent = "這個帳號沒有行程編輯權限，輸入內容仍保留。";
+    } else if (error?.stage === "local-draft") {
+      $("#itinerarySaveStatus").textContent = "瀏覽器無法暫存草稿（" + errorIdentifier(error) + "）。輸入仍在這個畫面，請先複製留底。";
     } else {
-      $("#itinerarySaveStatus").textContent = "暫時無法儲存，輸入內容仍保留，請再試一次。";
+      $("#itinerarySaveStatus").textContent = "行程儲存出錯（" + errorIdentifier(error) + "）。輸入仍在這個畫面，請再試一次。";
     }
   } finally {
     setItinerarySaving(false);
@@ -1398,6 +1453,9 @@ function renderShareDialog() {
   } else if (state.itineraryServerReady && navigator.onLine) {
     $("#shareHeading").textContent = "已登入並連到 Firestore";
     $("#shareDescription").textContent = "可用下方的測試碼確認兩台裝置收到同一份雲端資料。";
+  } else if (state.itineraryReadError) {
+    $("#shareHeading").textContent = "已登入，Firestore 讀取遇到問題";
+    $("#shareDescription").textContent = "行程連線狀態（" + state.itineraryReadError + "）。可以用下方的測試碼再確認一次。";
   } else {
     $("#shareHeading").textContent = "已登入，等待 Firestore";
     $("#shareDescription").textContent = "這個 UID 已獲准編輯，這台裝置正在等待雲端行程。";
@@ -1468,6 +1526,25 @@ function firebaseConfigured() {
   return Boolean(config && ["apiKey","authDomain","projectId","appId","messagingSenderId"].every((key) => typeof config[key] === "string" && config[key]));
 }
 
+function initializeTripFirestore(firestore, app, device = navigator) {
+  const isIos = /iPhone|iPad|iPod/i.test(device.userAgent) ||
+    (device.platform === "MacIntel" && device.maxTouchPoints > 1);
+  // Work around buffered WebChannel responses on iOS WebKit (firebase-js-sdk#9789).
+  const transport = isIos ? { experimentalForceLongPolling:true,useFetchStreams:false } : {};
+  try {
+    return firestore.initializeFirestore(app,{
+      ...transport,
+      localCache:firestore.persistentLocalCache({ tabManager:firestore.persistentMultipleTabManager() })
+    });
+  } catch (error) {
+    console.warn("Persistent Firestore cache fallback",errorIdentifier(error));
+    if (isIos) return firestore.initializeFirestore(app,{
+      ...transport,localCache:firestore.memoryLocalCache()
+    });
+    return firestore.getFirestore(app);
+  }
+}
+
 async function connectFirebase() {
   if (!firebaseConfigured()) { updateModeBanner(); return; }
   try {
@@ -1481,20 +1558,13 @@ async function connectFirebase() {
       persistence:[modules[1].browserSessionPersistence,modules[1].inMemoryPersistence],
       popupRedirectResolver:modules[1].browserPopupRedirectResolver
     });
-    let db;
-    try {
-      db = modules[2].initializeFirestore(app,{
-        localCache:modules[2].persistentLocalCache({ tabManager:modules[2].persistentMultipleTabManager() })
-      });
-    } catch (error) {
-      console.warn("Persistent Firestore cache fallback",error);
-      db = modules[2].getFirestore(app);
-    }
+    const db = initializeTripFirestore(modules[2],app);
     state.firebase = { auth,db,authModule:modules[1],firestore:modules[2] };
     modules[1].onAuthStateChanged(auth,(user) => {
       state.authReady = true;
       state.user = user;
       state.itineraryServerReady = false;
+      state.itineraryReadError = "";
       state.authorized = false;
       state.resourceAuthorized = false;
       state.itineraryAuthorized = false;
@@ -1580,6 +1650,7 @@ function listenToCloud() {
   state.unsubscribeItinerary = f.onSnapshot(itineraryRef,{ includeMetadataChanges:true },async (snapshot) => {
     state.itineraryReadable = true;
     state.itineraryServerReady = !snapshot.metadata.fromCache;
+    if (state.itineraryServerReady) state.itineraryReadError = "";
     state.itineraryAuthorized = canEditTrip();
     state.authorized = state.resourceAuthorized && state.itineraryAuthorized;
     state.backend = "cloud";
@@ -1655,6 +1726,7 @@ function listenToCloud() {
     console.warn(error);
     state.itineraryReadable = false;
     state.itineraryServerReady = false;
+    state.itineraryReadError = errorIdentifier(error);
     state.itineraryAuthorized = false;
     state.authorized = false;
     state.itineraryItems = loadLocalItineraryItems();
@@ -1709,7 +1781,7 @@ async function secureGoogleSignOut() {
     console.warn("Secure sign-out cleanup",error);
   } finally {
     [STORAGE_KEY,ITINERARY_STORAGE_KEY,RESOURCE_OUTBOX_KEY].forEach((key) => localStorage.removeItem(key));
-    sessionStorage.removeItem("trip-sync-conflict");
+    [ITINERARY_STORAGE_KEY,"trip-sync-conflict"].forEach((key) => sessionStorage.removeItem(key));
     location.reload();
   }
 }

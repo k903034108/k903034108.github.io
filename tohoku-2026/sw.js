@@ -1,4 +1,4 @@
-const VERSION = "snow-trip-v10-20261130";
+const VERSION = "snow-trip-v11-20261130";
 const SHELL_CACHE = VERSION + "-shell";
 const RUNTIME_CACHE = VERSION + "-runtime";
 const FIREBASE_CACHE = VERSION + "-firebase-modules";
@@ -8,7 +8,7 @@ const SHELL = [
   "./styles.css",
   "./enhancements.css?v=20261130",
   "./app.js",
-  "./app-v2.js?v=20261130-sync",
+  "./app-v2.js?v=20261130-ios-connection",
   "./firebase-config.js",
   "./manifest.webmanifest",
   "./og-snow-trip.png",
