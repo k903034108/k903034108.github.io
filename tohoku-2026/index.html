@@ -24,6 +24,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./enhancements.css?v=20261130">
+  <link rel="stylesheet" href="./day-route.css?v=1">
   <script src="./firebase-config.js"></script>
 </head>
 <body>
@@ -236,8 +237,12 @@
         <button id="previousDayButton" data-testid="previous-day" type="button" aria-label="查看前一天">‹ <span>前一天</span></button>
         <div class="day-date-strip" id="dayDateStrip" data-testid="date-strip" aria-label="旅行日期"></div>
         <button id="nextDayButton" data-testid="next-day" type="button" aria-label="查看下一天"><span>下一天</span> ›</button>
+        <button class="day-route-toggle" id="dayRouteToggle" type="button" aria-controls="dayRoutePanel" aria-expanded="false">看移動路線</button>
       </nav>
       <div class="day-modal-content">
+        <section class="day-route-panel" id="dayRoutePanel" aria-label="當天移動路線" hidden>
+          <div class="day-route-content" id="dayRouteContent"></div>
+        </section>
         <section aria-labelledby="agendaHeading">
           <div class="agenda-section-heading">
             <div><p class="eyebrow">TIME TABLE</p><h3 id="agendaHeading">當天全部安排</h3></div>
@@ -386,6 +391,6 @@
   </dialog>
 
   <div class="toast" id="toast" data-testid="undo-bar" role="status" popover="manual" hidden><span>✓</span><b id="toastText"></b><button id="toastAction" type="button" hidden>復原</button></div>
-  <script type="module" src="./app-v2.js?v=20261130-login-retry"></script>
+  <script type="module" src="./app-v2.js?v=20261130-day-route"></script>
 </body>
 </html>

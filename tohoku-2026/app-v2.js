@@ -484,6 +484,7 @@ function renderDayDetails() {
   const day = tripDay(state.selectedDayKey);
   if (!day) return;
   const plans = itemsForDay(state.selectedDayKey);
+  updateDayRoute(plans);
   const labels = { confirmed:"已確認",current:"目前安排",pending:"待再確認" };
   $("#dayDialogDate").textContent = day.date + " · 週" + day.day + " · " + daytimeForDay(state.selectedDayKey);
   $("#dayDialogTitle").textContent = dayHeadline(state.selectedDayKey);
@@ -526,6 +527,30 @@ function renderDayDetails() {
       if (target) target.scrollIntoView({ behavior:"smooth",block:"center" });
     });
   }
+}
+
+let dailyRouteModule;
+let dailyRouteImport;
+
+function updateDayRoute(plans) {
+  const panel = $("#dayRoutePanel");
+  const key = state.selectedDayKey;
+  if (!panel || panel.hidden || !key) return;
+  const content = $("#dayRouteContent");
+  if (dailyRouteModule) {
+    dailyRouteModule.showDailyRoute(content,{
+      key,city:daytimeForDay(key),headline:dayHeadline(key),items:plans || itemsForDay(key)
+    });
+    return;
+  }
+  if (dailyRouteImport) return;
+  content.textContent = "正在載入路線地圖…";
+  dailyRouteImport = import("./day-route.js?v=1").then((module) => {
+    dailyRouteModule = module;
+    updateDayRoute();
+  }).catch(() => {
+    content.textContent = "暫時無法載入路線。請收合後再開啟一次。";
+  }).finally(() => { dailyRouteImport = null; });
 }
 
 function closeOpenDialogs(except) {
@@ -2202,7 +2227,21 @@ function bindEvents() {
     event.preventDefault();
     closeResourceEditor(false);
   });
+  const routePanel = $("#dayRoutePanel");
+  const routeToggle = $("#dayRouteToggle");
+  function setRouteVisibility(visible) {
+    if (!routePanel || !routeToggle) return;
+    routePanel.hidden = !visible;
+    routeToggle.setAttribute("aria-expanded",String(visible));
+    routeToggle.textContent = visible ? "收合移動路線" : "看移動路線";
+    if (visible) {
+      updateDayRoute();
+      routePanel.scrollIntoView({ block:"nearest" });
+    } else dailyRouteModule?.suspendDailyRoute($("#dayRouteContent"));
+  }
+  routeToggle?.addEventListener("click",() => setRouteVisibility(routePanel.hidden));
   $("#dayDialog").addEventListener("close",() => {
+    setRouteVisibility(false);
     if (state.preserveDayOnClose) { state.preserveDayOnClose = false; return; }
     const previousDay = state.selectedDayKey;
     state.selectedDayKey = null; state.highlightedItemId = null;
