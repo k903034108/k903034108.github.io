@@ -1,4 +1,4 @@
-const VERSION = "snow-trip-v8-20260901";
+const VERSION = "snow-trip-v9-20261130";
 const SHELL_CACHE = VERSION + "-shell";
 const RUNTIME_CACHE = VERSION + "-runtime";
 const FIREBASE_CACHE = VERSION + "-firebase-modules";
@@ -6,9 +6,9 @@ const SHELL = [
   "./",
   "./index.html",
   "./styles.css",
-  "./enhancements.css",
+  "./enhancements.css?v=20261130",
   "./app.js",
-  "./app-v2.js",
+  "./app-v2.js?v=20261130",
   "./firebase-config.js",
   "./manifest.webmanifest",
   "./og-snow-trip.png",
@@ -53,7 +53,8 @@ async function networkFirst(request) {
 
 async function staleWhileRevalidate(request,cacheName,event) {
   const cache = await caches.open(cacheName);
-  const cached = await cache.match(request);
+  const cached = (await cache.match(request)) ||
+    (cacheName === RUNTIME_CACHE ? await (await caches.open(SHELL_CACHE)).match(request) : null);
   const network = fetch(request).then(async (response) => {
     if (response && response.ok) await cache.put(request,response.clone());
     return response;

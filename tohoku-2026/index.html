@@ -23,7 +23,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png">
   <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./enhancements.css">
+  <link rel="stylesheet" href="./enhancements.css?v=20261130">
   <script src="./firebase-config.js"></script>
 </head>
 <body>
@@ -251,13 +251,14 @@
   </dialog>
 
   <dialog class="sheet" id="itineraryEditorDialog" aria-labelledby="itineraryEditorTitle" data-testid="itinerary-editor">
-    <form method="dialog" class="sheet-shell" id="itineraryForm">
+    <form method="dialog" class="sheet-shell" id="itineraryForm" novalidate>
       <div class="sheet-grabber" aria-hidden="true"></div>
       <header class="sheet-header">
         <button type="button" data-close-dialog="itineraryEditorDialog">取消</button>
         <h2 id="itineraryEditorTitle">新增行程</h2>
-        <button class="sheet-save" type="submit">儲存</button>
+        <button class="sheet-save" id="itinerarySaveButton" type="submit">儲存</button>
       </header>
+      <p id="itinerarySaveStatus" role="status"></p>
       <div class="editor-form">
         <label><span>安排日期</span><select id="itineraryDate" name="date" required></select></label>
         <label><span>行程名稱</span><input id="itineraryTitle" name="title" required maxlength="120" placeholder="例如：前往松島搭觀光船"></label>
@@ -374,6 +375,6 @@
   </dialog>
 
   <div class="toast" id="toast" data-testid="undo-bar" role="status" popover="manual" hidden><span>✓</span><b id="toastText"></b><button id="toastAction" type="button" hidden>復原</button></div>
-  <script type="module" src="./app-v2.js"></script>
+  <script type="module" src="./app-v2.js?v=20261130"></script>
 </body>
 </html>

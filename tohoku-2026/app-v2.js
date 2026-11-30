@@ -32,7 +32,7 @@ const state = {
   resourceAuthorized:false, itineraryAuthorized:false, migratingItinerary:false,
   resourceReadable:false, itineraryReadable:false, signingOut:false,
   unsubscribeResources:null, unsubscribeItinerary:null, returnToDayAfterEditor:false,
-  editorBaseline:"", editorRevision:0, conflictItem:null, keepMineAfterConflict:false,
+  editorBaseline:"", editorRevision:0, conflictItem:null, keepMineAfterConflict:false, itinerarySaving:false,
   deferredInstallPrompt:null, resourcePending:false, itineraryPending:false, lastSyncAt:0, toastAction:null,
   swipeStartX:0, swipeStartY:0, swipeBlocked:false, preserveDayOnClose:false, routeReady:false,
   resourceEditorBaseline:"", historyEntries:[], syncConflictRemotes:new Map(),
@@ -891,7 +891,7 @@ function renderHistory(item) {
 }
 
 function openItineraryEditor(id, dateKey, source) {
-  if (!canOpenTripEditor()) return;
+  if (state.itinerarySaving || !canOpenTripEditor()) return;
   state.editingItineraryId = id || null;
   state.returnToDayAfterEditor = source === "day" || Boolean($("#dayDialog").open);
   state.conflictItem = id ? state.syncConflictRemotes.get(id) || null : null;
@@ -901,6 +901,7 @@ function openItineraryEditor(id, dateKey, source) {
   if ($("#dayDialog").open) $("#dayDialog").close();
   renderItineraryDateOptions();
   $("#itineraryForm").reset();
+  clearItinerarySaveStatus();
   fillItineraryForm(item,dateKey || state.selectedDayKey || TRIP_START);
   $("#itineraryEditorTitle").textContent = id ? "編輯行程" : "新增行程";
   $("#deleteItineraryButton").hidden = !id;
@@ -951,9 +952,20 @@ function revisionEntry(item) {
 }
 
 function localUpsert(item) {
+  const drafts = loadLocalItineraryItems().filter((draft) => draft && draft.id !== item.id);
+  saveArray(ITINERARY_STORAGE_KEY,drafts.concat(item));
   const index = state.itineraryItems.findIndex((entry) => entry.id === item.id);
   if (index >= 0) state.itineraryItems[index] = item; else state.itineraryItems.push(item);
-  saveLocalItineraryItems();
+}
+
+function removeItineraryDraft(expected) {
+  if (!expected) return;
+  const drafts = loadLocalItineraryItems();
+  const before = JSON.stringify(expected);
+  const remaining = drafts.filter((draft) => JSON.stringify(draft) !== before);
+  if (remaining.length === drafts.length) return;
+  if (remaining.length) saveArray(ITINERARY_STORAGE_KEY,remaining);
+  else localStorage.removeItem(ITINERARY_STORAGE_KEY);
 }
 
 async function canReachNetwork() {
@@ -979,102 +991,146 @@ async function withTimeout(promise,timeoutMs = 8000) {
   try { return await Promise.race([promise,timeout]); }
   finally { clearTimeout(timer); }
 }
+function clearItinerarySaveStatus() {
+  $("#itinerarySaveStatus").textContent = "";
+  $("#itineraryForm [aria-invalid]")?.removeAttribute("aria-invalid");
+}
+
+function itineraryValidationError(field, message) {
+  $("#itinerarySaveStatus").textContent = message;
+  field.setAttribute("aria-invalid","true");
+  field.focus({ preventScroll:true });
+  field.scrollIntoView({ block:"center" });
+}
+
+function setItinerarySaving(saving) {
+  state.itinerarySaving = saving;
+  $("#itinerarySaveButton").disabled = saving;
+  $("#itinerarySaveButton").textContent = saving ? "儲存中…" : "儲存";
+  $('#itineraryForm [data-close-dialog]').disabled = saving;
+  $("#itineraryForm .editor-form").inert = saving;
+}
+
+function writeItinerarySave(firebase, uid, payload, baseRevision) {
+  const { firestore:f, db } = firebase;
+  const ref = f.doc(db,"boards",BOARD_ID,"itineraryItems",payload.id);
+  return f.runTransaction(db,async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const remote = snapshot.exists() ? Object.assign({ id:snapshot.id },snapshot.data()) : null;
+    const remoteRevision = Number((remote && remote.revision) || 0);
+    if (remote && remote.saveId === payload.saveId && remoteRevision > baseRevision) return;
+    if (remoteRevision !== baseRevision) {
+      const error = new Error("revision-conflict");
+      error.code = "revision-conflict";
+      error.remote = remote;
+      throw error;
+    }
+    const transactionPayload = Object.assign({},payload);
+    delete transactionPayload.baseRevision;
+    delete transactionPayload.syncConflict;
+    transaction.set(ref,Object.assign(transactionPayload,{
+      revision:remoteRevision + 1,updatedAt:f.serverTimestamp(),updatedByUid:uid
+    }),{ merge:true });
+  });
+}
+
 async function submitItineraryItem(event) {
   event.preventDefault();
-  if (!canOpenTripEditor()) return;
+  if (state.itinerarySaving || !canOpenTripEditor()) return;
+  clearItinerarySaveStatus();
+  const fields = event.currentTarget.elements;
   const input = itineraryFormInput();
-  if (!tripDay(input.date)) { showToast("請選擇這趟旅行中的日期"); return; }
-  if (!input.title) { showToast("請輸入行程名稱"); return; }
-  if (input.startTime && input.endTime && input.endTime <= input.startTime) { showToast("結束時間需要晚於開始時間"); return; }
-  if (input.officialInput && !input.officialUrl) { showToast("官網請輸入 http:// 或 https:// 網址"); return; }
-  if (input.ticketInput && !input.ticketUrl) { showToast("票價／預約連結請輸入 http:// 或 https:// 網址"); return; }
+  if (!tripDay(input.date)) return itineraryValidationError(fields.date,"請選擇這趟旅行中的日期");
+  if (!input.title) return itineraryValidationError(fields.title,"請輸入行程名稱");
+  if (fields.startTime.validity.badInput) return itineraryValidationError(fields.startTime,"請完成開始時間的輸入");
+  if (fields.endTime.validity.badInput) return itineraryValidationError(fields.endTime,"請完成結束時間的輸入");
+  if (input.startTime && input.endTime && input.endTime <= input.startTime) {
+    return itineraryValidationError(fields.endTime,"結束時間需要晚於開始時間");
+  }
+  if (input.officialInput && !input.officialUrl) return itineraryValidationError(fields.officialUrl,"官網請輸入完整的 http:// 或 https:// 網址");
+  if (input.ticketInput && !input.ticketUrl) return itineraryValidationError(fields.ticketUrl,"票價／預約連結請輸入完整的 http:// 或 https:// 網址");
   delete input.officialInput;
   delete input.ticketInput;
   const current = state.editingItineraryId ? itineraryItemById(state.editingItineraryId,true) : null;
   const stored = current ? storedItemById(current.id) : null;
-  const id = current ? current.id : (crypto.randomUUID ? crypto.randomUUID() : "local-" + Date.now());
+  const saveId = crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2);
+  const id = current ? current.id : saveId;
   const baseId = current && current.baseId ? current.baseId : "";
   const person = currentUserName();
   const previousRevisions = Array.isArray((stored || current || {}).revisions) ? (stored || current).revisions : [];
-  const revisions = [revisionEntry(current)].concat(previousRevisions).slice(0,10);
+  const revisions = [revisionEntry(current)].concat(previousRevisions);
+  const remote = state.keepMineAfterConflict && state.conflictItem;
+  if (remote) {
+    const remoteEntry = revisionEntry(remote);
+    remoteEntry.by = remote.updatedByName || "旅伴";
+    remoteEntry.summary = "保留衝突前的旅伴版本";
+    revisions.unshift(remoteEntry);
+    revisions.push(...(remote.revisions || []));
+  }
   const payload = Object.assign({},input,{
-    id,hidden:false,revision:Number((stored || current || {}).revision || 0) + 1,revisions,
+    id,saveId,hidden:false,revision:Number((stored || current || {}).revision || 0) + 1,revisions:revisions.slice(0,10),
     navigationUrl:current && current.location === input.location ? current.navigationUrl || "" : (input.location ? mapsRoute("",input.location) : ""),
     updatedAt:Date.now(),updatedByName:person,
     createdAt:(stored && stored.createdAt) || Date.now(),createdByName:(stored && stored.createdByName) || person
   },baseId ? { baseId } : {});
-  setSyncStatus("saving");
+  const firebase = state.firebase;
+  const user = state.user;
+  const baseRevision = current ? state.editorRevision : 0;
+  const previousDraft = loadLocalItineraryItems().find((item) => item && item.id === id);
+  const dialog = $("#itineraryEditorDialog");
+  setItinerarySaving(true);
+  $("#itinerarySaveStatus").textContent = "正在儲存行程…";
+  let savedToCloud = false;
   try {
-    const cloudWritable = Boolean(state.firebase && state.itineraryAuthorized && await canReachNetwork());
-    if (cloudWritable) {
-      const f = state.firebase.firestore;
-      const ref = f.doc(state.firebase.db,"boards",BOARD_ID,"itineraryItems",id);
-      if (current && navigator.onLine) {
-        await f.runTransaction(state.firebase.db,async (transaction) => {
-          const snapshot = await transaction.get(ref);
-          const remote = snapshot.exists() ? Object.assign({ id:snapshot.id },snapshot.data()) : null;
-          const remoteRevision = Number((remote && remote.revision) || 0);
-          if (!state.keepMineAfterConflict && remote && remoteRevision !== state.editorRevision) {
-            const error = new Error("revision-conflict");
-            error.code = "revision-conflict";
-            error.remote = remote;
-            throw error;
-          }
-          const transactionPayload = Object.assign({},payload);
-          if (state.keepMineAfterConflict && remote) {
-            const remoteEntry = {
-              at:Date.now(),by:remote.updatedByName || "旅伴",summary:"保留衝突前的旅伴版本",
-              snapshot:revisionEntry(remote).snapshot
-            };
-            transactionPayload.revisions = [remoteEntry].concat(payload.revisions || [],remote.revisions || []).slice(0,10);
-          }
-          transaction.set(ref,Object.assign({},transactionPayload,{
-            revision:remoteRevision + 1,updatedAt:f.serverTimestamp(),updatedByUid:state.user.uid
-          }),{ merge:true });
-        });
-      } else if (!current) {
-        await f.setDoc(ref,Object.assign({},payload,{ updatedAt:f.serverTimestamp(),updatedByUid:state.user.uid }),{ merge:true });
+    setSyncStatus("saving");
+    let cloudWrite;
+    if (firebase && user && state.itineraryAuthorized && navigator.onLine) {
+      cloudWrite = writeItinerarySave(firebase,user.uid,payload,baseRevision);
+      try {
+        await withTimeout(cloudWrite);
+        savedToCloud = true;
+      } catch (error) {
+        if (!["cloud-timeout","unavailable","deadline-exceeded","aborted"].includes(error.code)) throw error;
       }
-      const remainingDrafts = loadLocalItineraryItems().filter((item) => item && item.id !== id);
-      if (remainingDrafts.length) saveArray(ITINERARY_STORAGE_KEY,remainingDrafts);
-      else localStorage.removeItem(ITINERARY_STORAGE_KEY);
+    }
+    if (savedToCloud) {
+      removeItineraryDraft(previousDraft);
       state.syncConflictRemotes.delete(id);
+      setSyncStatus("cloud");
     } else {
-      payload.baseRevision = state.editorRevision;
-      localUpsert(payload);
-      setSyncStatus(navigator.onLine ? "local" : "offline");
+      const draft = Object.assign({},payload,{ baseRevision });
+      localUpsert(draft);
+      // A timed-out transaction may still commit. Its saveId makes any later retry idempotent.
+      if (cloudWrite) cloudWrite.then(() => removeItineraryDraft(draft)).catch(() => {});
+      setSyncStatus("offline");
     }
     state.selectedDayKey = input.date;
     state.highlightedItemId = id;
     state.keepMineAfterConflict = false;
     state.conflictItem = null;
     state.editorBaseline = "";
-    $("#itineraryEditorDialog").close();
+    dialog.close();
     renderAll();
     if (state.returnToDayAfterEditor) openDayDialog(input.date,id,{ push:true });
-    showToast(current ? "行程已更新" : "行程已加入");
+    showToast(savedToCloud ? (current ? "行程已更新" : "行程已加入") :
+      (firebaseConfigured() ? "已保存在這台裝置，待連線後同步" : "已保存在這台裝置"));
   } catch (error) {
     console.error(error);
-    if (error && error.code === "revision-conflict") {
+    setSyncStatus("error");
+    if (error && error.code === "revision-conflict" && error.remote) {
       state.conflictItem = error.remote;
       $("#conflictWarning").hidden = false;
+      $("#itinerarySaveStatus").textContent = "旅伴已更新此行程，請選擇要保留的版本。";
       $("#conflictWarning").scrollIntoView({ behavior:"smooth",block:"center" });
-      showToast("偵測到另一位旅伴的新版本");
+    } else if (error && error.code === "revision-conflict") {
+      $("#itinerarySaveStatus").textContent = "雲端版本已被移除，輸入內容仍保留。";
     } else if (error && error.code === "permission-denied") {
-      setSyncStatus("error");
-      showToast("這個帳號沒有行程編輯權限");
+      $("#itinerarySaveStatus").textContent = "這個帳號沒有行程編輯權限，輸入內容仍保留。";
     } else {
-      payload.baseRevision = state.editorRevision;
-      localUpsert(payload);
-      state.selectedDayKey = input.date;
-      state.highlightedItemId = id;
-      state.editorBaseline = "";
-      $("#itineraryEditorDialog").close();
-      renderAll();
-      if (state.returnToDayAfterEditor) openDayDialog(input.date,id,{ push:true });
-      setSyncStatus("offline");
-      showToast("已保存在本機，恢復連線後會檢查版本並同步");
+      $("#itinerarySaveStatus").textContent = "暫時無法儲存，輸入內容仍保留，請再試一次。";
     }
+  } finally {
+    setItinerarySaving(false);
   }
 }
 
@@ -1087,6 +1143,7 @@ async function persistHiddenItem(item, hidden) {
     revisions:[revisionEntry(item)].concat((stored && stored.revisions) || []).slice(0,10),
     updatedAt:Date.now(),updatedByName:currentUserName()
   });
+  delete payload.saveId;
   Object.keys(payload).forEach((key) => payload[key] === undefined && delete payload[key]);
   const cloudWritable = Boolean(state.firebase && state.itineraryAuthorized && await canReachNetwork());
   let appliedRevision = payload.revision;
@@ -1132,7 +1189,9 @@ async function restoreItinerarySnapshot(item,operation) {
       }),{ merge:false });
     });
   } else if (previous) {
-    localUpsert(Object.assign({},previous,{ baseRevision:operation.appliedRevision,updatedAt:Date.now() }));
+    const draft = Object.assign({},previous,{ baseRevision:operation.appliedRevision,updatedAt:Date.now() });
+    delete draft.saveId;
+    localUpsert(draft);
   } else if (!operation.offline && firebaseConfigured()) {
     localUpsert({
       id:item.id,baseId:item.baseId,date:item.date,_deleteOverride:true,
@@ -1443,7 +1502,13 @@ function listenToCloud() {
     const cloudItems = snapshot.docs.map((item) => Object.assign({ id:item.id },item.data()));
     const cloudById = new Map(cloudItems.map((item) => [item.id,item]));
     // 訪客沒有本機草稿的概念，留空可讓下方的衝突偵測與 migration 自然變成 no-op。
-    const localDrafts = canEditTrip() ? loadLocalItineraryItems() : [];
+    const localDrafts = (canEditTrip() ? loadLocalItineraryItems() : []).filter((item) => {
+      if (!item) return false;
+      const cloud = cloudById.get(item.id);
+      if (!item.saveId || cloud?.saveId !== item.saveId || Number(cloud.revision) <= Number(item.baseRevision)) return true;
+      if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) removeItineraryDraft(item);
+      return false;
+    });
     const syncConflicts = localDrafts.filter((item) => {
       const cloud = cloudById.get(item && item.id);
       return item && cloud && item.baseRevision != null && Number(cloud.revision || 0) !== Number(item.baseRevision);
@@ -1452,10 +1517,13 @@ function listenToCloud() {
     const conflictIds = new Set(syncConflicts.map((item) => item.id));
     const draftsToMigrate = localDrafts.filter((item) => {
       const cloud = cloudById.get(item && item.id);
-      return item && item.id && !conflictIds.has(item.id) && (!cloud || timestampValue(item.updatedAt) > timestampValue(cloud.updatedAt));
+      return item && item.id && !conflictIds.has(item.id) &&
+        (item.saveId || !cloud || timestampValue(item.updatedAt) > timestampValue(cloud.updatedAt));
     });
     const display = new Map(cloudById);
-    if (snapshot.metadata.fromCache || !navigator.onLine) draftsToMigrate.forEach((item) => display.set(item.id,item));
+    draftsToMigrate.forEach((item) => {
+      if (item.saveId || snapshot.metadata.fromCache || !navigator.onLine) display.set(item.id,item);
+    });
     syncConflicts.forEach((item) => display.set(item.id,Object.assign({},item,{ syncConflict:true })));
     state.itineraryItems = Array.from(display.values());
     if (syncConflicts.length && !sessionStorage.getItem("trip-sync-conflict")) {
@@ -1469,9 +1537,14 @@ function listenToCloud() {
     if (canEditTrip() && localDrafts.length && !snapshot.metadata.fromCache && navigator.onLine && !state.migratingItinerary) {
       state.migratingItinerary = true;
       try {
-        await Promise.all(draftsToMigrate.map((item) => {
+        await Promise.all(draftsToMigrate.map(async (item) => {
+          if (item.saveId && item.baseRevision != null && !item._deleteOverride) {
+            await writeItinerarySave(state.firebase,state.user.uid,item,Number(item.baseRevision));
+            removeItineraryDraft(item);
+            return;
+          }
           const ref = f.doc(state.firebase.db,"boards",BOARD_ID,"itineraryItems",item.id);
-          return f.runTransaction(state.firebase.db,async (transaction) => {
+          await f.runTransaction(state.firebase.db,async (transaction) => {
             const remoteSnapshot = await transaction.get(ref);
             const remoteRevision = Number((remoteSnapshot.exists() && remoteSnapshot.data().revision) || 0);
             if (item.baseRevision != null && remoteRevision !== Number(item.baseRevision)) {
@@ -1485,8 +1558,8 @@ function listenToCloud() {
             delete payload.baseRevision; delete payload.syncConflict; delete payload._deleteOverride;
             transaction.set(ref,payload,{ merge:true });
           });
+          removeItineraryDraft(item);
         }));
-        if (syncConflicts.length) saveArray(ITINERARY_STORAGE_KEY,syncConflicts); else localStorage.removeItem(ITINERARY_STORAGE_KEY);
       } catch (error) {
         console.warn("Local itinerary migration failed",error);
         showToast("本機行程尚未同步，稍後會再試");
@@ -1634,6 +1707,7 @@ async function shareItem(item) {
 }
 
 function closeItineraryEditor(force) {
+  if (state.itinerarySaving) return false;
   if (!force && isItineraryFormDirty() && !confirm("尚未儲存的變更會消失，確定關閉嗎？")) return false;
   state.editorBaseline = "";
   $("#itineraryEditorDialog").close();
@@ -1849,7 +1923,30 @@ function bindEvents() {
   });
   $("#resourceForm").addEventListener("submit",submitResource);
   $("#deleteButton").addEventListener("click",deleteCurrentResource);
-  $("#itineraryForm").addEventListener("submit",submitItineraryItem);
+  const itineraryForm = $("#itineraryForm");
+  // Create the status region when an older cached HTML shell starts this script.
+  itineraryForm.noValidate = true;
+  itineraryForm.querySelector(".sheet-save").id = "itinerarySaveButton";
+  if (!$("#itinerarySaveStatus")) {
+    const status = document.createElement("p");
+    status.id = "itinerarySaveStatus";
+    status.setAttribute("role","status");
+    itineraryForm.querySelector(".sheet-header").after(status);
+  }
+  itineraryForm.addEventListener("submit",submitItineraryItem);
+  itineraryForm.addEventListener("input",(event) => {
+    if (event.target.hasAttribute("aria-invalid")) clearItinerarySaveStatus();
+  });
+  const itineraryDialog = $("#itineraryEditorDialog");
+  const viewport = window.visualViewport;
+  const fitItineraryViewport = () => {
+    if (!itineraryDialog.open || !viewport) return;
+    itineraryDialog.style.setProperty("--itinerary-viewport-height",viewport.height + "px");
+    itineraryDialog.style.setProperty("--itinerary-viewport-top",viewport.offsetTop + "px");
+  };
+  viewport?.addEventListener("resize",fitItineraryViewport);
+  viewport?.addEventListener("scroll",fitItineraryViewport);
+  new MutationObserver(fitItineraryViewport).observe(itineraryDialog,{ attributes:true,attributeFilter:["open"] });
   $("#dayMetaForm").addEventListener("submit",submitDayMeta);
   $("#dayMetaResetButton").addEventListener("click",resetDayMeta);
   $("#dayMetaDialog").addEventListener("cancel",(event) => {

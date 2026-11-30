@@ -21,6 +21,46 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
 }
 .mode-banner button, .category-pill { min-height: 44px; }
 .sheet-header button { min-width: 44px; min-height: 44px; }
+
+#itineraryForm {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+#itineraryForm .sheet-header {
+  position: static;
+  background: var(--solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+#itineraryForm .editor-form {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#itinerarySaveStatus {
+  margin: 0;
+  color: var(--label);
+  background: var(--solid);
+  font-size: .875rem;
+}
+
+#itinerarySaveStatus:not(:empty) { padding: 8px 18px; }
+#itineraryForm [aria-invalid="true"] { outline: 2px solid var(--blue); outline-offset: -2px; }
+#itinerarySaveButton:disabled { opacity: .65; cursor: progress; }
+
+@media (max-width: 760px), (pointer: coarse) {
+  #itineraryEditorDialog {
+    position: fixed;
+    inset: var(--itinerary-viewport-top, 0px) 0 auto;
+    height: var(--itinerary-viewport-height, 100%);
+  }
+
+  #itineraryForm { max-height: 93%; }
+}
 .view[aria-hidden="true"] { display: none !important; }
 
 .network-banner {
