@@ -30,7 +30,7 @@ const state = {
   tab:"today", category:"all", query:"", resources:[], itineraryItems:[],
   editingId:null, editingItineraryId:null, selectedDayKey:null, highlightedItemId:null,
   backend:"local", firebase:null, firebaseError:false, user:null, authorized:false,
-  authReady:false, authInProgress:false, itineraryServerReady:false, itineraryReadError:"", syncTestInProgress:false,
+  authReady:false, authPopup:null, itineraryServerReady:false, itineraryReadError:"", syncTestInProgress:false,
   resourceAuthorized:false, itineraryAuthorized:false, migratingItinerary:false,
   resourceReadable:false, itineraryReadable:false, signingOut:false,
   unsubscribeResources:null, unsubscribeItinerary:null, returnToDayAfterEditor:false,
@@ -1428,7 +1428,9 @@ function renderShareDialog() {
   const syncTest = $("#itinerarySyncCheck");
   $("#shareUrl").value = location.href;
   $("#googleSignIn").hidden = !configured || Boolean(state.user);
-  $("#googleSignIn").disabled = !state.authReady || state.authInProgress;
+  $("#googleSignIn").disabled = !state.authReady || Boolean(state.authPopup);
+  const stopWaiting = $("#stopGoogleSignInWait");
+  if (stopWaiting) stopWaiting.hidden = !state.authPopup || Boolean(state.user);
   $("#googleSignOut").hidden = !state.user;
   $("#uidCard").hidden = !state.user;
   if (state.user) {
@@ -1446,7 +1448,9 @@ function renderShareDialog() {
     $("#shareDescription").textContent = "登入按鈕會在 Firebase 準備好後開放。";
   } else if (!state.user) {
     $("#shareHeading").textContent = "登入共同資料庫";
-    $("#shareDescription").textContent = "使用已授權的 Google 帳號登入後即可編輯。";
+    $("#shareDescription").textContent = navigator.standalone || matchMedia("(display-mode: standalone)").matches
+      ? "如果 Google 視窗沒有開啟，請複製網址，貼到 Safari 的網址列後登入。"
+      : "使用已授權的 Google 帳號登入後即可編輯。";
   } else if (!canEditTrip()) {
     $("#shareHeading").textContent = "已登入，這個帳號為唯讀";
     $("#shareDescription").textContent = "請確認下方顯示的 Firebase UID 和你的編輯帳號相符。";
@@ -1463,8 +1467,15 @@ function renderShareDialog() {
   if (syncTest) {
     syncTest.hidden = !configured;
     $("#readItinerarySyncTest").disabled = !state.authReady || state.syncTestInProgress;
-    $("#sendItinerarySyncTest").hidden = !canEditTrip();
-    $("#sendItinerarySyncTest").disabled = !state.authReady || state.syncTestInProgress;
+    const maySend = canEditTrip();
+    const sendButton = $("#sendItinerarySyncTest");
+    sendButton.hidden = false;
+    sendButton.disabled = !state.authReady || state.syncTestInProgress || !maySend;
+    sendButton.textContent = maySend ? "傳送測試碼" : state.user ? "此帳號無法傳送" : "登入後可傳送";
+    const hint = $("#itinerarySyncTestHint");
+    if (hint) hint.textContent = maySend
+      ? "在 iPhone 點「傳送測試碼」，再用電腦讀取。測試碼存放在專用文件，不會出現在行程中。"
+      : "使用已授權的 Google 帳號登入後，就能從 iPhone 傳送。這台裝置也可以讀取雲端測試碼。";
   }
 }
 
@@ -1565,6 +1576,11 @@ async function connectFirebase() {
     modules[1].onAuthStateChanged(auth,(user) => {
       state.authReady = true;
       state.user = user;
+      if (user) {
+        finishGoogleSignInWait(state.authPopup,"");
+        const authStatus = $("#googleAuthStatus");
+        if (authStatus) authStatus.textContent = "";
+      }
       state.itineraryServerReady = false;
       state.itineraryReadError = "";
       state.authorized = false;
@@ -1738,16 +1754,31 @@ function listenToCloud() {
   });
 }
 
-async function googleSignIn() {
-  if (!state.firebase || !state.authReady || state.authInProgress) return;
+function finishGoogleSignInWait(attempt, message) {
+  if (!attempt || state.authPopup !== attempt) return;
+  clearTimeout(attempt.timer);
+  state.authPopup = null;
   const status = $("#googleAuthStatus");
-  state.authInProgress = true;
+  if (status) status.textContent = message;
+  else if (message) showToast(message);
   renderShareDialog();
-  if (status) status.textContent = "請在 Google 視窗完成登入…";
+}
+
+async function googleSignIn() {
+  if (!state.firebase || !state.authReady || state.authPopup || state.user) return;
+  const attempt = {};
+  state.authPopup = attempt;
+  renderShareDialog();
+  const status = $("#googleAuthStatus");
+  if (status) status.textContent = "請切到 Google 視窗完成登入。若找不到視窗，可停止等待後重試。";
+  // This releases the waiting UI. Firebase can still accept a valid result from the open popup.
+  attempt.timer = setTimeout(() => {
+    finishGoogleSignInWait(attempt,"等待 Google 回應逾時。若分頁仍開著，可繼續完成登入。若找不到，請從 Safari 網址列開啟本網站後重試。");
+  },30000);
   try {
     const provider = new state.firebase.authModule.GoogleAuthProvider();
     await state.firebase.authModule.signInWithPopup(state.firebase.auth,provider);
-    if (status) status.textContent = "";
+    finishGoogleSignInWait(attempt,"");
   } catch (error) {
     const message = {
       "auth/popup-blocked":"Safari 擋住了 Google 登入視窗，請允許彈出視窗後重試。",
@@ -1756,10 +1787,7 @@ async function googleSignIn() {
       "auth/unauthorized-domain":"Firebase 未授權目前的網址，請從正式網站開啟。"
     }[error.code] || "Google 登入未完成，請再試一次。";
     const detail = message + (error.code ? "（" + error.code + "）" : "");
-    if (status) status.textContent = detail; else showToast(detail);
-  } finally {
-    state.authInProgress = false;
-    renderShareDialog();
+    finishGoogleSignInWait(attempt,detail);
   }
 }
 
@@ -2188,6 +2216,9 @@ function bindEvents() {
   });
   $("#copyUid").addEventListener("click",() => copyText($("#userUid").textContent,"UID 已複製"));
   $("#googleSignIn").addEventListener("click",googleSignIn);
+  $("#stopGoogleSignInWait")?.addEventListener("click",() => {
+    finishGoogleSignInWait(state.authPopup,"登入按鈕已恢復。若 Google 分頁還開著，請切過去完成登入。");
+  });
   $("#sendItinerarySyncTest")?.addEventListener("click",() => checkItinerarySync(true));
   $("#readItinerarySyncTest")?.addEventListener("click",() => checkItinerarySync(false));
   $("#googleSignOut").addEventListener("click",secureGoogleSignOut);

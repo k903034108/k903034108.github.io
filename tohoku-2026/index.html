@@ -355,13 +355,14 @@
           <span aria-hidden="true">G</span>使用 Google 登入共同資料庫
         </button>
         <p id="googleAuthStatus" role="status"></p>
+        <button class="secondary-button wide-button" id="stopGoogleSignInWait" type="button" hidden>停止等待並重試</button>
         <button class="secondary-button wide-button" id="googleSignOut" type="button" hidden>登出 Google</button>
         <div class="uid-card" id="uidCard" hidden><p>你的 Firebase UID</p><code id="userUid"></code><button id="copyUid" type="button">複製 UID</button></div>
         <details class="revision-history" id="itinerarySyncCheck" hidden>
           <summary>測試跨裝置同步</summary>
-          <p>從 iPhone 傳送測試碼，再用電腦讀取。測試碼存放在專用文件，不會出現在行程中。</p>
+          <p id="itinerarySyncTestHint">先登入已授權的 Google 帳號，才能傳送測試碼。電腦可直接讀取。</p>
           <div class="editor-secondary-actions">
-            <button id="sendItinerarySyncTest" type="button" hidden>傳送測試碼</button>
+            <button id="sendItinerarySyncTest" type="button" disabled>傳送測試碼</button>
             <button id="readItinerarySyncTest" type="button">讀取雲端測試碼</button>
           </div>
           <p id="itinerarySyncTestStatus" role="status"></p>
@@ -385,6 +386,6 @@
   </dialog>
 
   <div class="toast" id="toast" data-testid="undo-bar" role="status" popover="manual" hidden><span>✓</span><b id="toastText"></b><button id="toastAction" type="button" hidden>復原</button></div>
-  <script type="module" src="./app-v2.js?v=20261130-ios-save"></script>
+  <script type="module" src="./app-v2.js?v=20261130-login-retry"></script>
 </body>
 </html>
