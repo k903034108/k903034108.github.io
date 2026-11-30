@@ -7,6 +7,7 @@ const STORAGE_KEY = "tohoku-2026-resources-v1";
 const ITINERARY_STORAGE_KEY = "tohoku-2026-itinerary-items-v1";
 const RESOURCE_OUTBOX_KEY = "tohoku-2026-resource-outbox-v1";
 const BOARD_ID = window.TRIP_BOARD_ID || "tohoku-2026";
+const ITINERARY_SYNC_TEST_ID = "sync-test-device-v1";
 const TRIP_START = "2026-12-19";
 const TRIP_END = "2027-01-06";
 const ROUTE_COLORS = ["#5b8ff9","#30b0c7","#9b72cf","#ff9f0a","#34c759","#ff6b6b","#007aff"];
@@ -29,6 +30,7 @@ const state = {
   tab:"today", category:"all", query:"", resources:[], itineraryItems:[],
   editingId:null, editingItineraryId:null, selectedDayKey:null, highlightedItemId:null,
   backend:"local", firebase:null, firebaseError:false, user:null, authorized:false,
+  authReady:false, authInProgress:false, itineraryServerReady:false, syncTestInProgress:false,
   resourceAuthorized:false, itineraryAuthorized:false, migratingItinerary:false,
   resourceReadable:false, itineraryReadable:false, signingOut:false,
   unsubscribeResources:null, unsubscribeItinerary:null, returnToDayAfterEditor:false,
@@ -1332,13 +1334,17 @@ function updateNetworkBanner() {
   document.documentElement.classList.toggle("is-offline",!navigator.onLine);
   if (navigator.onLine) flushResourceOutbox();
   renderSyncSummary();
+  if ($("#shareDialog").open) renderShareDialog();
 }
 
 function updateModeBanner() {
   const banner = $("#modeBanner");
-  if (state.backend === "cloud" && state.authorized) {
+  if (state.backend === "cloud" && state.authorized && state.itineraryServerReady && navigator.onLine) {
     banner.className = "mode-banner cloud";
     banner.innerHTML = '<span class="banner-icon">✓</span><div><strong>Firebase 即時同步已連線</strong><p>你和女朋友會看到同一份資料。</p></div><button type="button" id="modeAction">帳號資訊</button>';
+  } else if (firebaseConfigured() && canEditTrip()) {
+    banner.className = "mode-banner local";
+    banner.innerHTML = '<span class="banner-icon">G</span><div><strong>已登入，正在連線 Firestore</strong><p>你已使用可編輯的帳號登入。</p></div><button type="button" id="modeAction">帳號資訊</button>';
   } else if (firebaseConfigured() && state.user) {
     banner.className = "mode-banner local";
     banner.innerHTML = '<span class="banner-icon">!</span><div><strong>已登入，但沒有編輯權限</strong><p>看到的是最新資料，修改需要已授權的帳號。</p></div><button type="button" id="modeAction">查看 UID</button>';
@@ -1354,6 +1360,7 @@ function updateModeBanner() {
   }
   $("#modeAction").addEventListener("click",() => firebaseConfigured() ? openShareDialog() : openSingleDialog($("#setupDialog")));
   updateEditAffordances();
+  if ($("#shareDialog").open) renderShareDialog();
 }
 
 function openSingleDialog(dialog) {
@@ -1361,10 +1368,12 @@ function openSingleDialog(dialog) {
   if (!dialog.open) dialog.showModal();
 }
 
-function openShareDialog() {
+function renderShareDialog() {
   const configured = firebaseConfigured();
+  const syncTest = $("#itinerarySyncCheck");
   $("#shareUrl").value = location.href;
   $("#googleSignIn").hidden = !configured || Boolean(state.user);
+  $("#googleSignIn").disabled = !state.authReady || state.authInProgress;
   $("#googleSignOut").hidden = !state.user;
   $("#uidCard").hidden = !state.user;
   if (state.user) {
@@ -1373,18 +1382,84 @@ function openShareDialog() {
   }
   if (!configured) {
     $("#shareHeading").textContent = "分享行程頁面";
-    $("#shareDescription").textContent = "目前新增內容只存於這台裝置；設定 Firebase 後才是共同編輯。";
+    $("#shareDescription").textContent = "這個頁面目前使用本機模式，請用正式網站網址開啟共同編輯。";
+  } else if (state.firebaseError) {
+    $("#shareHeading").textContent = "Firebase 連線失敗";
+    $("#shareDescription").textContent = "請確認網路後重新整理這個分頁，再試一次。";
+  } else if (!state.authReady) {
+    $("#shareHeading").textContent = "正在連線 Firebase";
+    $("#shareDescription").textContent = "登入按鈕會在 Firebase 準備好後開放。";
   } else if (!state.user) {
     $("#shareHeading").textContent = "登入共同資料庫";
-    $("#shareDescription").textContent = "你和女朋友各自使用 Google 帳號登入。";
-  } else if (state.authorized) {
-    $("#shareHeading").textContent = "雲端同步已連線";
-    $("#shareDescription").textContent = "把網址傳給另一位已授權的旅伴即可共同編輯。";
+    $("#shareDescription").textContent = "使用已授權的 Google 帳號登入後即可編輯。";
+  } else if (!canEditTrip()) {
+    $("#shareHeading").textContent = "已登入，這個帳號為唯讀";
+    $("#shareDescription").textContent = "請確認下方顯示的 Firebase UID 和你的編輯帳號相符。";
+  } else if (state.itineraryServerReady && navigator.onLine) {
+    $("#shareHeading").textContent = "已登入並連到 Firestore";
+    $("#shareDescription").textContent = "可用下方的測試碼確認兩台裝置收到同一份雲端資料。";
   } else {
-    $("#shareHeading").textContent = "還差 Firestore 授權";
-    $("#shareDescription").textContent = "目前登入的帳號尚未取得這趟旅程的共同編輯權限。";
+    $("#shareHeading").textContent = "已登入，等待 Firestore";
+    $("#shareDescription").textContent = "這個 UID 已獲准編輯，這台裝置正在等待雲端行程。";
   }
+  if (syncTest) {
+    syncTest.hidden = !configured;
+    $("#readItinerarySyncTest").disabled = !state.authReady || state.syncTestInProgress;
+    $("#sendItinerarySyncTest").hidden = !canEditTrip();
+    $("#sendItinerarySyncTest").disabled = !state.authReady || state.syncTestInProgress;
+  }
+}
+
+function openShareDialog() {
+  renderShareDialog();
   openSingleDialog($("#shareDialog"));
+}
+
+async function checkItinerarySync(send) {
+  if (!state.firebase || !state.authReady || state.syncTestInProgress || (send && !canEditTrip())) return;
+  const firebase = state.firebase;
+  const { firestore, db } = firebase;
+  const user = state.user;
+  const status = $("#itinerarySyncTestStatus");
+  const ref = firestore.doc(db,"boards",BOARD_ID,"itineraryItems",ITINERARY_SYNC_TEST_ID);
+  state.syncTestInProgress = true;
+  renderShareDialog();
+  status.textContent = send ? "正在傳送測試碼…" : "正在向 Firestore 讀取…";
+  let code = "";
+  try {
+    const snapshot = await withTimeout(firestore.getDocFromServer(ref));
+    if (send) {
+      if (state.firebase !== firebase || state.user?.uid !== user.uid) {
+        status.textContent = "登入狀態已變更，請登入後再傳送。";
+        return;
+      }
+      code = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,"0").toUpperCase();
+      const saveId = crypto.randomUUID ? crypto.randomUUID() : code + "-" + Date.now();
+      const revision = snapshot.exists() ? Number(snapshot.data().revision || 0) : 0;
+      await withTimeout(writeItinerarySave(firebase,user.uid,{
+        id:ITINERARY_SYNC_TEST_ID,saveId,code,hidden:true
+      },revision));
+      status.textContent = "Firestore 已確認測試碼 " + code + "。請在電腦讀取並比對。";
+    } else {
+      const result = snapshot.exists() && snapshot.data().code;
+      status.textContent = result ? "從 Firestore 讀到測試碼 " + result + "。"
+        : "已連到 Firestore，還沒有測試碼。請先用 iPhone 傳送。";
+    }
+  } catch (error) {
+    console.warn("Itinerary sync check",error.code || error.name);
+    if (error.code === "permission-denied") {
+      status.textContent = "Firestore 拒絕這次操作（permission-denied）。請確認上方的 Firebase UID。";
+    } else if (error.code === "revision-conflict") {
+      status.textContent = "另一台裝置剛傳送了測試碼，請再試一次。";
+    } else if (error.code === "cloud-timeout" && code) {
+      status.textContent = "雲端尚未確認測試碼 " + code + "。稍後可在電腦讀取確認。";
+    } else {
+      status.textContent = "暫時無法連到 Firestore，請確認網路後重試（" + (error.code || error.name || "unknown") + "）。";
+    }
+  } finally {
+    state.syncTestInProgress = false;
+    renderShareDialog();
+  }
 }
 
 function firebaseConfigured() {
@@ -1396,13 +1471,16 @@ function firebaseConfigured() {
 async function connectFirebase() {
   if (!firebaseConfigured()) { updateModeBanner(); return; }
   try {
-    const modules = await Promise.all([
+    const modules = await withTimeout(Promise.all([
       import("https://www.gstatic.com/firebasejs/" + FIREBASE_VERSION + "/firebase-app.js"),
       import("https://www.gstatic.com/firebasejs/" + FIREBASE_VERSION + "/firebase-auth.js"),
       import("https://www.gstatic.com/firebasejs/" + FIREBASE_VERSION + "/firebase-firestore.js")
-    ]);
+    ]),12000);
     const app = modules[0].initializeApp(window.TRIP_FIREBASE_CONFIG);
-    const auth = modules[1].getAuth(app);
+    const auth = modules[1].initializeAuth(app,{
+      persistence:[modules[1].browserSessionPersistence,modules[1].inMemoryPersistence],
+      popupRedirectResolver:modules[1].browserPopupRedirectResolver
+    });
     let db;
     try {
       db = modules[2].initializeFirestore(app,{
@@ -1414,7 +1492,9 @@ async function connectFirebase() {
     }
     state.firebase = { auth,db,authModule:modules[1],firestore:modules[2] };
     modules[1].onAuthStateChanged(auth,(user) => {
+      state.authReady = true;
       state.user = user;
+      state.itineraryServerReady = false;
       state.authorized = false;
       state.resourceAuthorized = false;
       state.itineraryAuthorized = false;
@@ -1437,6 +1517,7 @@ async function connectFirebase() {
     console.error(error);
     state.firebaseError = true;
     setSyncStatus("error");
+    updateModeBanner();
     showToast("Firebase 連線失敗，已保留本機資料");
   }
 }
@@ -1444,7 +1525,10 @@ async function connectFirebase() {
 function listenToCloud() {
   const f = state.firebase.firestore;
   const resourceRef = f.collection(state.firebase.db,"boards",BOARD_ID,"resources");
-  const itineraryRef = f.collection(state.firebase.db,"boards",BOARD_ID,"itineraryItems");
+  const itineraryRef = f.query(
+    f.collection(state.firebase.db,"boards",BOARD_ID,"itineraryItems"),
+    f.where(f.documentId(),"!=",ITINERARY_SYNC_TEST_ID)
+  );
   const dayMetaRef = f.collection(state.firebase.db,"boards",BOARD_ID,"dayMeta");
   state.unsubscribeDayMeta = f.onSnapshot(dayMetaRef,(snapshot) => {
     state.dayMeta = new Map(snapshot.docs.map((item) => [item.id,Object.assign({ id:item.id },item.data())]));
@@ -1495,11 +1579,13 @@ function listenToCloud() {
 
   state.unsubscribeItinerary = f.onSnapshot(itineraryRef,{ includeMetadataChanges:true },async (snapshot) => {
     state.itineraryReadable = true;
+    state.itineraryServerReady = !snapshot.metadata.fromCache;
     state.itineraryAuthorized = canEditTrip();
     state.authorized = state.resourceAuthorized && state.itineraryAuthorized;
     state.backend = "cloud";
     state.itineraryPending = snapshot.metadata.hasPendingWrites;
-    const cloudItems = snapshot.docs.map((item) => Object.assign({ id:item.id },item.data()));
+    const cloudItems = snapshot.docs.filter((item) => item.id !== ITINERARY_SYNC_TEST_ID)
+      .map((item) => Object.assign({ id:item.id },item.data()));
     const cloudById = new Map(cloudItems.map((item) => [item.id,item]));
     // 訪客沒有本機草稿的概念，留空可讓下方的衝突偵測與 migration 自然變成 no-op。
     const localDrafts = (canEditTrip() ? loadLocalItineraryItems() : []).filter((item) => {
@@ -1568,6 +1654,7 @@ function listenToCloud() {
   },(error) => {
     console.warn(error);
     state.itineraryReadable = false;
+    state.itineraryServerReady = false;
     state.itineraryAuthorized = false;
     state.authorized = false;
     state.itineraryItems = loadLocalItineraryItems();
@@ -1578,17 +1665,27 @@ function listenToCloud() {
 }
 
 async function googleSignIn() {
-  if (!state.firebase) return;
+  if (!state.firebase || !state.authReady || state.authInProgress) return;
+  const status = $("#googleAuthStatus");
+  state.authInProgress = true;
+  renderShareDialog();
+  if (status) status.textContent = "請在 Google 視窗完成登入…";
   try {
-    if (state.firebase.authModule.setPersistence && state.firebase.authModule.browserSessionPersistence) {
-      await state.firebase.authModule.setPersistence(state.firebase.auth,state.firebase.authModule.browserSessionPersistence);
-    }
     const provider = new state.firebase.authModule.GoogleAuthProvider();
     await state.firebase.authModule.signInWithPopup(state.firebase.auth,provider);
-    $("#shareDialog").close();
+    if (status) status.textContent = "";
   } catch (error) {
-    console.error(error);
-    showToast("Google 登入未完成");
+    const message = {
+      "auth/popup-blocked":"Safari 擋住了 Google 登入視窗，請允許彈出視窗後重試。",
+      "auth/popup-closed-by-user":"Google 登入視窗已關閉，請再點一次登入。",
+      "auth/network-request-failed":"Google 登入連線失敗，請切換網路後重試。",
+      "auth/unauthorized-domain":"Firebase 未授權目前的網址，請從正式網站開啟。"
+    }[error.code] || "Google 登入未完成，請再試一次。";
+    const detail = message + (error.code ? "（" + error.code + "）" : "");
+    if (status) status.textContent = detail; else showToast(detail);
+  } finally {
+    state.authInProgress = false;
+    renderShareDialog();
   }
 }
 
@@ -2017,6 +2114,8 @@ function bindEvents() {
   });
   $("#copyUid").addEventListener("click",() => copyText($("#userUid").textContent,"UID 已複製"));
   $("#googleSignIn").addEventListener("click",googleSignIn);
+  $("#sendItinerarySyncTest")?.addEventListener("click",() => checkItinerarySync(true));
+  $("#readItinerarySyncTest")?.addEventListener("click",() => checkItinerarySync(false));
   $("#googleSignOut").addEventListener("click",secureGoogleSignOut);
   $("#toastAction").addEventListener("click",async () => {
     const action = state.toastAction;
