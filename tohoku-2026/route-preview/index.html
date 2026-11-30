@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>當日交通地圖 · 日本雪旅</title>
+  <link rel="stylesheet" href="./preview.css?v=20261201">
+</head>
+<body>
+  <main>
+    <header>
+      <span class="eyebrow">日本雪旅 · 每日路線</span>
+      <h1>當日交通地圖</h1>
+      <p>依照網站現有的行程順序，在同一張地圖查看停靠點和有公開線形的搭車路線。</p>
+      <p id="dataStatus" class="subtle" role="status">正在載入行程…</p>
+    </header>
+    <section class="card controls" aria-label="地圖操作">
+      <label for="day">選擇日期</label>
+      <select id="day" disabled></select>
+      <button id="showMap" type="button" disabled>顯示全天地圖</button>
+      <form id="googleForm" hidden>
+        <label for="demoKey">Google Maps Demo Key <span class="subtle">（本次開啟有效）</span></label>
+        <input id="demoKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <button id="enableKey" type="submit">啟用測試地圖</button>
+        <p class="subtle"><a href="https://mapsplatform.google.com/maps-demo-key/" target="_blank" rel="noopener noreferrer">免費取得 Demo Key</a>。請只使用 Demo Key。金鑰不會存到 Git、Firebase 或瀏覽器儲存空間。</p>
+      </form>
+    </section>
+    <section class="card map-card" aria-labelledby="mapHeading">
+      <div class="map-intro"><h2 id="mapHeading">當日總覽</h2><p id="mapSummary" class="subtle"></p></div>
+      <p id="railDataNotice" class="subtle"></p>
+      <p id="mapStatus" class="notice" role="status">選好日期後，按一次「顯示全天地圖」。</p>
+      <div id="map" aria-label="當日停靠點與交通路線" hidden></div>
+      <p id="mapOsmCredit" class="map-credit subtle" hidden>開放資料線形：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors（ODbL）</a></p>
+      <p id="legend" class="legend" hidden>
+        <span id="railLegend" hidden><span class="line" aria-hidden="true"></span> 鐵路・地鐵</span>
+        <span id="busLegend" hidden><span class="line bus" aria-hidden="true"></span> 巴士</span>
+        <span id="busReferenceLegend" hidden><span class="line bus reference" aria-hidden="true"></span> 巴士參考路徑</span>
+        <span id="ropeLegend" hidden><span class="line rope" aria-hidden="true"></span> 纜車</span>
+        <span id="walkLegend" hidden><span class="line walk" aria-hidden="true"></span> 步行路線／參考</span>
+        <span id="transferLegend" hidden><span class="line transfer" aria-hidden="true"></span> 同站轉乘示意</span>
+        <span id="straightLegend" hidden><span class="line straight" aria-hidden="true"></span> 直線示意（非導航）</span>
+        <span id="overviewLegend" hidden><span class="line overview" aria-hidden="true"></span> 停靠順序（非導航）</span>
+        <span id="flightLegend" hidden><span class="line flight" aria-hidden="true"></span> 航班（非實際航跡）</span>
+      </p>
+      <div id="walkTools" class="walk-tools" hidden>
+        <p id="walkStatus" class="subtle" role="status"></p>
+        <p class="subtle">向 Google 查詢時只送出已確認的步行起訖座標，不含行程備註。</p>
+      </div>
+      <p id="walkWarning" class="notice" hidden>Google 步行路線仍在測試中，可能缺少清楚的人行道或步道資訊。</p>
+      <div id="mapActions" class="map-actions"></div>
+    </section>
+    <div class="lists">
+      <section class="card" aria-labelledby="stopsHeading">
+        <h2 id="stopsHeading">停靠順序</h2>
+        <ol id="stops" class="stops"></ol>
+      </section>
+      <section class="card" aria-labelledby="legsHeading">
+        <h2 id="legsHeading">搭車與移動</h2>
+        <ul id="legs" class="legs"></ul>
+      </section>
+    </div>
+    <footer class="subtle">鐵路資料：<a href="https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N02-2025.html" target="_blank" rel="noopener noreferrer">日本國土交通省「國土數値情報（鐵道資料）」2025 年度版</a>，本頁有裁切及簡化，<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>。路線僅供行程總覽，不提供即時班次或自動改道。<span id="busSource"></span></footer>
+  </main>
+  <script type="module" src="./preview.js?v=20261201"></script>
+</body>
+</html>

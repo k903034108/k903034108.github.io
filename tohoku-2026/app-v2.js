@@ -2,6 +2,9 @@ window.__TOHOKU_V2__ = true;
 await import("./app.js");
 
 const { categories, itinerary, seedResources, mapsRoute } = window.TRIP_DATA;
+// Only the loopback preview disables editing; the published app keeps its
+// existing editor, Firebase sync, and PWA.
+const localRoutePreview = location.hostname === "127.0.0.1" && location.pathname === "/trip.html";
 const FIREBASE_VERSION = "12.15.0";
 const STORAGE_KEY = "tohoku-2026-resources-v1";
 const ITINERARY_STORAGE_KEY = "tohoku-2026-itinerary-items-v1";
@@ -514,8 +517,8 @@ function renderDayDetails() {
       (navUrl ? '<button class="nav-action" type="button" data-nav-item="' + escapeAttr(plan.id) + '"><span aria-hidden="true">⌖</span> 導航</button>' : '') +
       (officialUrl ? '<a href="' + escapeAttr(officialUrl) + '" target="_blank" rel="noreferrer">官網 <span aria-hidden="true">↗</span></a>' : '') +
       (ticketUrl ? '<a href="' + escapeAttr(ticketUrl) + '" target="_blank" rel="noreferrer">票價／預約 <span aria-hidden="true">↗</span></a>' : '') +
-      '<button class="edit-action" type="button" data-itinerary-edit="' + escapeAttr(plan.id) +
-      '"><span aria-hidden="true">✎</span> 編輯</button></div><details class="plan-more"><summary>更多工具</summary><div>' +
+      (localRoutePreview ? "" : '<button class="edit-action" type="button" data-itinerary-edit="' + escapeAttr(plan.id) +
+      '"><span aria-hidden="true">✎</span> 編輯</button>') + '</div><details class="plan-more"><summary>更多工具</summary><div>' +
       (plan.location ? '<button type="button" data-copy-location="' + escapeAttr(plan.location) + '">複製地點</button>' : '') +
       '<button type="button" data-calendar-item="' + escapeAttr(plan.id) + '">加入行事曆</button>' +
       '<button type="button" data-share-item="' + escapeAttr(plan.id) + '">分享這筆</button></div></details></div></article>';
@@ -545,7 +548,7 @@ function updateDayRoute(plans) {
   }
   if (dailyRouteImport) return;
   content.textContent = "正在載入路線地圖…";
-  dailyRouteImport = import("./day-route.js?v=2").then((module) => {
+  dailyRouteImport = import("./route-preview/daily-embed.js?v=20261201").then((module) => {
     dailyRouteModule = module;
     updateDayRoute();
   }).catch(() => {
@@ -780,6 +783,7 @@ async function deleteCurrentResource() {
 
 // UI 層的顯示判斷；真正的安全邊界是 Firestore Rules。
 function canModifyContent() {
+  if (localRoutePreview) return false;
   return !firebaseConfigured() || state.firebaseError || canEditTrip();
 }
 
@@ -790,6 +794,7 @@ function updateEditAffordances() {
 }
 
 function canOpenTripEditor() {
+  if (localRoutePreview) return false;
   if (!firebaseConfigured()) return true;
   if (state.firebaseError) {
     state.backend = "local";
@@ -1419,6 +1424,12 @@ function updateNetworkBanner() {
 
 function updateModeBanner() {
   const banner = $("#modeBanner");
+  if (localRoutePreview) {
+    banner.className = "mode-banner local";
+    banner.textContent = "地圖本機測試版：只有唯讀查看功能。";
+    updateEditAffordances();
+    return;
+  }
   if (state.backend === "cloud" && state.authorized && state.itineraryServerReady && navigator.onLine) {
     banner.className = "mode-banner cloud";
     banner.innerHTML = '<span class="banner-icon">✓</span><div><strong>Firebase 即時同步已連線</strong><p>你和女朋友會看到同一份資料。</p></div><button type="button" id="modeAction">帳號資訊</button>';
@@ -1505,6 +1516,7 @@ function renderShareDialog() {
 }
 
 function openShareDialog() {
+  if (localRoutePreview) return;
   renderShareDialog();
   openSingleDialog($("#shareDialog"));
 }
@@ -2233,7 +2245,7 @@ function bindEvents() {
     if (!routePanel || !routeToggle) return;
     routePanel.hidden = !visible;
     routeToggle.setAttribute("aria-expanded",String(visible));
-    routeToggle.textContent = visible ? "收合 Google 路線" : "Google 地圖・大眾運輸";
+    routeToggle.textContent = visible ? "收合全天地圖" : "顯示全天地圖";
     if (visible) {
       updateDayRoute();
       routePanel.scrollIntoView({ block:"nearest" });
@@ -2286,8 +2298,8 @@ function bindEvents() {
   });
 }
 
-state.resources = loadLocalResources();
-state.itineraryItems = loadLocalItineraryItems();
+state.resources = localRoutePreview ? clone(seedResources) : loadLocalResources();
+state.itineraryItems = localRoutePreview ? [] : loadLocalItineraryItems();
 renderItineraryDateOptions();
 renderCategories();
 renderAll();
@@ -2295,6 +2307,40 @@ bindEvents();
 updateModeBanner();
 updateNetworkBanner();
 initializeRoute();
-registerPwa();
-connectFirebase();
+if (localRoutePreview) {
+  $("#dayRouteToggle").textContent = "顯示全天地圖";
+  $("#shareButton").hidden = true;
+  $("#todayShareButton").hidden = true;
+  $(".agenda-edit-hint").hidden = true;
+  const previewNotice = document.createElement("p");
+  previewNotice.className = "mode-banner local";
+  previewNotice.setAttribute("role","status");
+  previewNotice.textContent = "地圖本機測試版 · 正在唯讀載入雲端行程…";
+  $("#itineraryView").prepend(previewNotice);
+  setSyncStatus("connecting");
+  const controller = new AbortController();
+  window.addEventListener("pagehide",(event) => { if (!event.persisted) controller.abort(); });
+  let loaded = false;
+  const applyPublicPreview = ({items,meta}) => {
+    loaded = true;
+    state.itineraryItems = items;
+    state.dayMeta = meta;
+    setSyncStatus("viewer");
+    previewNotice.textContent = "地圖本機測試版 · 已連線，唯讀同步雲端行程";
+    renderAll();
+    if ($("#dayDialog").open) renderDayDetails();
+  };
+  const previewDisconnected = () => {
+    if (controller.signal.aborted) return;
+    setSyncStatus("error");
+    previewNotice.textContent = loaded
+      ? "地圖本機測試版 · 暫時無法即時同步，保留最後一次讀到的行程"
+      : "地圖本機測試版 · 雲端暫時讀不到，這裡顯示網站內建行程";
+  };
+  import("./route-preview/read-trip.js").then(({watchPublicTrip}) =>
+    watchPublicTrip(applyPublicPreview,previewDisconnected,controller.signal)).catch(previewDisconnected);
+} else {
+  registerPwa();
+  connectFirebase();
+}
 

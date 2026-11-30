@@ -1,0 +1,7 @@
+{
+  "source": {"name":"日本國土交通省「國土數值情報（巴士路線）」（2022 年度）及山形交通 GTFS-JP 停靠站（加工）","url":"https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N07-2022.html","gtfsUrl":"https://api.gtfs-data.jp/v2/organizations/yamakobus/feeds/YAMAKOBUS/files/feed.zip","license":"CC BY 4.0","licenseUrl":"https://creativecommons.org/licenses/by/4.0/","feedStart":"20261031","feedEnd":"20270429"},
+  "routes": [
+    {"from":"一日町","to":"天童駅","name":"山形交通公車 N50 參考線","url":"https://www.yamagatakotsu.jp/busroute2/n50/","reference":true,"reversible":false,"notes":"依山形交通 GTFS 公開停靠順序和國土交通省巴士路線線形重建；天童站端採站前道路中心線，不是即時車輛位置。","paths":[[[140.371161,38.350646],[140.371158,38.352824],[140.371204,38.355003],[140.37125,38.356556],[140.3713,38.358769],[140.371459,38.359871],[140.370344,38.359917]]],"audit":{"stopCount":5,"maxProjectionMeters":35.7,"lengthMeters":1124,"tripCount":11,"firstStopId":"S060100031700100","lastStopId":"S060100015900100"}},
+    {"from":"天童駅","to":"一日町","name":"山形交通公車 C2 參考線","url":"https://www.yamagatakotsu.jp/busroute2/c2t/","reference":true,"reversible":false,"notes":"依山形交通 GTFS 公開停靠順序和國土交通省巴士路線線形重建；天童站端採站前道路中心線，不是即時車輛位置。","paths":[[[140.370344,38.359917],[140.371459,38.359871],[140.3713,38.358769],[140.371263,38.35701],[140.371204,38.355013],[140.37118,38.353633],[140.371161,38.350705]]],"audit":{"stopCount":5,"maxProjectionMeters":35.7,"lengthMeters":1118,"tripCount":12,"firstStopId":"S060100015900100","lastStopId":"S060100031700200"}}
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "source": {
+    "name": "© OpenStreetMap contributors · OpenSnowMap · XIONIA（山麓線 309920452、山頂線 309920444）",
+    "url": "https://xionia.com/snow-atlas/piste-maps-r1/xionia-zao-onsen-pistes-r1.geojson",
+    "license": "ODbL 1.0",
+    "licenseUrl": "https://opendatacommons.org/licenses/odbl/1-0/"
+  },
+  "routes": [
+    {
+      "from": "藏王山麓",
+      "to": "地藏山頂",
+      "name": "蔵王ロープウェイ（山麓線・山頂線）",
+      "url": "https://www.zaoropeway.co.jp/winter/guide.php",
+      "reference": false,
+      "reversible": true,
+      "mode": "纜車",
+      "interchanges": [
+        {"afterPath": 0, "name": "樹冰高原站", "url": "https://www.zaoropeway.co.jp/winter/guide.php"}
+      ],
+      "paths": [
+        [[140.395261, 38.161597], [140.410022, 38.151896]],
+        [[140.410741, 38.151662], [140.431180, 38.154733]]
+      ]
+    }
+  ]
+}
